@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Twiggy Genie</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header class="top"><a class="brand" href="/"><span class="logo">T</span><span>Twiggy <b>Genie</b></span></a><div class="top-actions"><span id="session-label" class="status">Guest</span><button id="profile-btn" class="secondary">Profile</button><button id="auth-btn">Sign in</button></div></header>
+<main class="workspace">
+<section class="chat-panel">
+<div class="panel-head"><div><span class="eyebrow">YOUR FOOD ASSISTANT</span><h1>Genie chat</h1></div><span class="online"><i></i> Online</span></div>
+<div id="messages" class="messages" aria-live="polite">
+<div id="welcome" class="welcome">
+<div class="hero-art" aria-hidden="true"><svg viewBox="0 0 260 150" role="img"><ellipse cx="132" cy="128" rx="87" ry="10" fill="#d66b34" opacity=".25"/><path d="M43 67 Q50 125 130 128 Q211 125 218 67Z" fill="#f8efe3" stroke="#aa482c" stroke-width="3"/><ellipse cx="130" cy="66" rx="88" ry="27" fill="#b74e27" stroke="#963c22" stroke-width="3"/><g fill="#f4b54c" stroke="#e58732" stroke-width="2"><ellipse cx="91" cy="63" rx="19" ry="9"/><ellipse cx="134" cy="54" rx="22" ry="10"/><ellipse cx="162" cy="71" rx="20" ry="9"/><ellipse cx="117" cy="78" rx="19" ry="8"/><ellipse cx="187" cy="56" rx="16" ry="8"/></g><g fill="#567d42"><path d="M96 54q-15-16-20-4q8 15 20 4M139 69q14-19 22-10q-4 15-22 10M167 50q-8-18-17-12q0 13 17 12"/></g><g fill="none" stroke="#aa482c" stroke-width="3" stroke-linecap="round"><path d="M104 31q-9-8 0-16M128 28q-9-8 0-16M151 31q-9-8 0-16"/></g></svg></div>
+<div class="hero-copy"><span class="eyebrow">ORDER WITH GENIE</span><h2>What are you craving?</h2><p>Tell me your taste, budget and dietary needs. I’ll find a meal and show you the cart before ordering.</p></div></div>
+<div id="suggestions" class="suggestions"><button>Spicy vegetarian food under ₹300, no peanuts, in 30 minutes</button><button>Find a mild Jain meal under ₹250</button><button>Order chana masala</button></div>
+</div>
+<form id="composer" class="composer"><label for="message" class="sr-only">Message Genie</label><input id="message" autocomplete="off" maxlength="3000" placeholder="Ask Genie for a meal…"><button id="send" type="submit">Send <span aria-hidden="true">↗</span></button></form>
+<p class="footnote">Genie asks for confirmation before placing an order.</p>
+</section>
+<aside class="cart-panel"><div class="cart-head"><div><span class="eyebrow">LIVE ORDER</span><h2>Your cart</h2></div><span id="count" class="count">0</span></div><div id="cart-items" class="cart-items"><p class="empty">Your cart is empty.</p></div><div class="cart-total"><span>Total</span><strong id="total">₹0</strong></div><button id="review" class="wide" disabled>Review order</button><p id="budget" class="footnote">Budget ₹500</p></aside>
+</main>
+<dialog id="account"><form id="account-form"><div class="dialog-head"><h2 id="account-title">Sign in</h2><button type="button" class="close secondary" data-close="account">Close</button></div>
+<div id="credentials"><label>Email<input id="email" type="email" autocomplete="email"></label><label>Password<input id="password" type="password" minlength="10" autocomplete="current-password"></label></div>
+<div id="profile-fields" hidden><label>City<select id="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></label><label>Delivery address<input id="address" maxlength="300" placeholder="Street and area"></label><label>Diet<select id="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-vegetarian</option></select></label><label>Allergens (comma separated)<input id="allergens" placeholder="peanut, milk"></label><label>Budget in ₹<input id="profile-budget" type="number" min="1" max="100000" value="500"></label></div>
+<p id="account-error" role="alert"></p><button id="account-submit" type="submit">Sign in</button><button id="switch" type="button" class="secondary">Create account</button><button id="logout" type="button" class="secondary" hidden>Sign out</button></form></dialog>
+<script src="/app.js" type="module"></script></body></html>

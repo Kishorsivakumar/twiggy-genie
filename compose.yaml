@@ -1,0 +1,12 @@
+services:
+  twiggy:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      DB_PATH: /app/data/twiggy.sqlite
+      EVAL_ENABLED: "true"
+    volumes:
+      - twiggy-data:/app/data
+volumes:
+  twiggy-data:
