@@ -8,6 +8,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import BaseRoute, Match
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.agent_routes import router as agent_router
 from app.auth import router as auth_router
@@ -60,8 +62,28 @@ app.include_router(auth_router)
 app.include_router(commerce_router)
 app.include_router(agent_router)
 
-# Mount authenticated Streamable HTTP MCP server at /mcp
-app.mount("/mcp", build_mcp_asgi_app())
+class ExactMCPASGIRoute(BaseRoute):
+    """Matches /mcp and /mcp/ directly without 307 redirects and dispatches to the ASGI MCP app."""
+
+    def __init__(self, asgi_app: ASGIApp) -> None:
+        self.asgi_app = asgi_app
+        self.path = "/mcp"
+        self.name = "mcp"
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if scope["type"] == "http" and scope.get("path") in ("/mcp", "/mcp/"):
+            return Match.FULL, {}
+        return Match.NONE, {}
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        new_scope = dict(scope)
+        new_scope["path"] = "/"
+        new_scope["raw_path"] = b"/"
+        await self.asgi_app(new_scope, receive, send)
+
+
+# Mount authenticated Streamable HTTP MCP server at /mcp (both /mcp and /mcp/ without 307 redirect)
+app.router.routes.append(ExactMCPASGIRoute(build_mcp_asgi_app()))
 
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

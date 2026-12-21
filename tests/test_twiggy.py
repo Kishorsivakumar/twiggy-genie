@@ -18,12 +18,6 @@ from app.models import Dish, Order, OrderConfirmation, Restaurant, User
 from app.order_simulator import can_transition
 
 
-@pytest.fixture(scope="module")
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _get_eval_token(client: TestClient, **profile) -> str:
     payload = {"diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500}
     payload.update(profile)

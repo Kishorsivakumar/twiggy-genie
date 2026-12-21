@@ -1,6 +1,6 @@
 """Twiggy Genie MCP Server (Streamable HTTP at /mcp, per-user bearer auth).
 
-Exposes the 8 required MCP tools (+ search_dishes & clear_cart helpers) with typed schemas:
+Exposes the 8 required MCP tools (+ search_dishes & clear_cart helpers) with typed input & output schemas:
 - search_restaurants
 - get_menu
 - add_to_cart
@@ -19,6 +19,7 @@ from typing import Any, Optional
 from fastapi import HTTPException
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -29,6 +30,142 @@ from app.guardrails import GuardrailViolation
 
 # Per-request authenticated user ID propagated from ASGI auth middleware to MCP tools
 _current_mcp_user_id: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("mcp_user_id", default=None)
+
+
+# ---------------------------------------------------------------------------
+# Typed Output Schemas
+# ---------------------------------------------------------------------------
+
+class MCPToolBaseOut(BaseModel):
+    error: Optional[bool] = None
+    code: Optional[str] = None
+    message: Optional[str] = None
+
+
+class RestaurantSummary(BaseModel):
+    id: str
+    name: str
+    city: str
+    cuisine: str
+    cuisines: list[str] = Field(default_factory=list)
+    rating: float
+    open_hours: str
+    is_open: bool
+    price_band: int
+    lat: float
+    lng: float
+    distance_km: float
+    travel_time_mins: int
+    description: str
+    matching_safe_dishes: Optional[int] = None
+    min_eta_mins: Optional[int] = None
+    min_price: Optional[int] = None
+
+
+class DishSummary(BaseModel):
+    id: str
+    restaurant_id: str
+    restaurant_name: str
+    name: str
+    cuisine: str
+    veg_type: str
+    diet_type: str
+    jain_friendly: bool
+    spice_level: int
+    allergens: list[str] = Field(default_factory=list)
+    price: int
+    prep_minutes: int
+    prep_time_mins: int
+    eta_mins: int
+    rating: float
+    is_available: bool
+    diet_compatible: Optional[bool] = None
+    allergen_conflicts: Optional[list[str]] = None
+
+
+class SearchRestaurantsOut(MCPToolBaseOut):
+    restaurants: list[RestaurantSummary] = Field(default_factory=list)
+    count: int = 0
+
+
+class GetMenuOut(MCPToolBaseOut):
+    restaurant: Optional[RestaurantSummary] = None
+    dishes: list[DishSummary] = Field(default_factory=list)
+    total_dishes: int = 0
+
+
+class SearchDishesOut(MCPToolBaseOut):
+    dishes: list[DishSummary] = Field(default_factory=list)
+    count: int = 0
+
+
+class CartItemOut(BaseModel):
+    cart_item_id: int
+    dish_id: str
+    dish_name: str
+    veg_type: str
+    jain_friendly: bool
+    spice_level: int
+    allergens: list[str] = Field(default_factory=list)
+    unit_price: int
+    quantity: int
+    line_total: int
+    eta_mins: int
+
+
+class CartRestaurantOut(BaseModel):
+    id: str
+    name: str
+    is_open: bool
+    city: str
+    cuisine: str
+
+
+class CartOut(MCPToolBaseOut):
+    items: list[CartItemOut] = Field(default_factory=list)
+    restaurant: Optional[CartRestaurantOut] = None
+    subtotal: int = 0
+    delivery_fee: int = 0
+    total_amount: int = 0
+    eta_mins: int = 0
+    user_budget: int = 0
+    exceeds_budget: bool = False
+    exceeds_high_value_threshold: bool = False
+
+
+class PreviewOrderOut(MCPToolBaseOut):
+    confirmation_id: Optional[str] = None
+    expires_at: Optional[str] = None
+    restaurant: Optional[CartRestaurantOut] = None
+    items: list[CartItemOut] = Field(default_factory=list)
+    subtotal: int = 0
+    delivery_fee: int = 0
+    total_amount: int = 0
+    eta_mins: int = 0
+    delivery_address: Optional[str] = None
+    requires_extra_confirmation: bool = False
+
+
+class OrderOut(MCPToolBaseOut):
+    order_id: Optional[int] = None
+    status: Optional[str] = None
+    restaurant_name: Optional[str] = None
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    total_amount: Optional[int] = None
+    eta_mins: Optional[int] = None
+    delivery_address: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class CancelOrderOut(MCPToolBaseOut):
+    order_id: Optional[int] = None
+    status: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# MCP Server & Tools
+# ---------------------------------------------------------------------------
 
 mcp_server = MCPServer(
     name="Twiggy Genie MCP",
@@ -53,7 +190,7 @@ async def _get_authenticated_user(db):
     return user
 
 
-def _err(exc: GuardrailViolation) -> dict[str, Any]:
+def _err_dict(exc: GuardrailViolation) -> dict[str, Any]:
     return {"error": True, "code": exc.code, "message": exc.message}
 
 
@@ -67,7 +204,7 @@ async def search_restaurants(
     min_rating: Optional[float] = None,
     max_eta: Optional[int] = None,
     open_only: bool = True,
-) -> dict[str, Any]:
+) -> SearchRestaurantsOut:
     """Search open restaurants in a city with optional cuisine, veg_only, max_price, query, rating, and ETA filters."""
     async with AsyncSessionLocal() as db:
         try:
@@ -84,9 +221,9 @@ async def search_restaurants(
                 max_eta=max_eta,
                 open_only=open_only,
             )
-            return {"restaurants": restaurants, "count": len(restaurants)}
+            return SearchRestaurantsOut(restaurants=restaurants, count=len(restaurants))
         except GuardrailViolation as exc:
-            return _err(exc)
+            return SearchRestaurantsOut(**_err_dict(exc))
 
 
 @mcp_server.tool()
@@ -97,12 +234,12 @@ async def get_menu(
     max_price: Optional[int] = None,
     max_eta: Optional[int] = None,
     query: Optional[str] = None,
-) -> dict[str, Any]:
-    """Get the menu for a restaurant, filtered safely for the user's diet and allergens."""
+) -> GetMenuOut:
+    """Get the menu for a restaurant (e.g. R001), filtered safely for the user's diet and allergens."""
     async with AsyncSessionLocal() as db:
         try:
             user = await _get_authenticated_user(db)
-            return await commerce.get_menu(
+            data = await commerce.get_menu(
                 db,
                 user,
                 restaurant_id=restaurant_id,
@@ -113,8 +250,9 @@ async def get_menu(
                 query=query,
                 safe_only=True,
             )
+            return GetMenuOut(**data)
         except GuardrailViolation as exc:
-            return _err(exc)
+            return GetMenuOut(**_err_dict(exc))
 
 
 @mcp_server.tool()
@@ -126,7 +264,7 @@ async def search_dishes(
     max_price: Optional[int] = None,
     max_eta: Optional[int] = None,
     min_rating: Optional[float] = None,
-) -> dict[str, Any]:
+) -> SearchDishesOut:
     """Search safe dishes across open restaurants matching diet, allergen, price, spice, and ETA constraints."""
     async with AsyncSessionLocal() as db:
         try:
@@ -142,88 +280,95 @@ async def search_dishes(
                 max_eta=max_eta,
                 min_rating=min_rating,
             )
-            return {"dishes": dishes, "count": len(dishes)}
+            return SearchDishesOut(dishes=dishes, count=len(dishes))
         except GuardrailViolation as exc:
-            return _err(exc)
+            return SearchDishesOut(**_err_dict(exc))
 
 
 @mcp_server.tool()
-async def add_to_cart(dish_id: str, quantity: int = 1) -> dict[str, Any]:
-    """Add a dish to the user's cart. Enforces diet, allergen, closed-restaurant, and budget guardrails in code."""
+async def add_to_cart(dish_id: str, quantity: int = 1) -> CartOut:
+    """Add a dish (e.g. D0001) to the user's cart. Enforces diet, allergen, closed-restaurant, and budget guardrails in code."""
     async with AsyncSessionLocal() as db:
         try:
             user = await _get_authenticated_user(db)
-            return await commerce.add_to_cart(db, user, dish_id=dish_id, quantity=quantity)
+            data = await commerce.add_to_cart(db, user, dish_id=dish_id, quantity=quantity)
+            return CartOut(**data)
         except GuardrailViolation as exc:
-            return _err(exc)
+            return CartOut(**_err_dict(exc))
 
 
 @mcp_server.tool()
-async def view_cart() -> dict[str, Any]:
+async def view_cart() -> CartOut:
     """View the current user's cart items, subtotal, delivery fee, total, and ETA."""
     async with AsyncSessionLocal() as db:
         try:
             user = await _get_authenticated_user(db)
-            return await commerce.view_cart(db, user)
+            data = await commerce.view_cart(db, user)
+            return CartOut(**data)
         except GuardrailViolation as exc:
-            return _err(exc)
+            return CartOut(**_err_dict(exc))
 
 
 @mcp_server.tool()
-async def clear_cart() -> dict[str, Any]:
+async def clear_cart() -> CartOut:
     """Clear all items from the current user's cart."""
     async with AsyncSessionLocal() as db:
         try:
             user = await _get_authenticated_user(db)
-            return await commerce.clear_cart(db, user)
+            data = await commerce.clear_cart(db, user)
+            return CartOut(**data)
         except GuardrailViolation as exc:
-            return _err(exc)
+            return CartOut(**_err_dict(exc))
 
 
 @mcp_server.tool()
-async def preview_order() -> dict[str, Any]:
+async def preview_order() -> PreviewOrderOut:
     """Preview the current cart and generate a short-lived confirmation_id required by place_order."""
     async with AsyncSessionLocal() as db:
         try:
             user = await _get_authenticated_user(db)
-            return await commerce.preview_order(db, user)
+            data = await commerce.preview_order(db, user)
+            return PreviewOrderOut(**data)
         except GuardrailViolation as exc:
-            return _err(exc)
+            return PreviewOrderOut(**_err_dict(exc))
 
 
 @mcp_server.tool()
-async def place_order(confirmation_id: str, extra_confirm: bool = False) -> dict[str, Any]:
+async def place_order(confirmation_id: str, extra_confirm: bool = False) -> OrderOut:
     """Place the order using a valid confirmation_id from preview_order. Orders > Rs 2000 require extra_confirm=True."""
     async with AsyncSessionLocal() as db:
         try:
             user = await _get_authenticated_user(db)
-            return await commerce.place_order(
+            data = await commerce.place_order(
                 db, user, confirmation_id=confirmation_id, extra_confirm=extra_confirm
             )
+            return OrderOut(**data)
         except GuardrailViolation as exc:
-            return _err(exc)
+            return OrderOut(**_err_dict(exc))
 
 
 @mcp_server.tool()
-async def track_order(order_id: Optional[int] = None) -> dict[str, Any]:
+async def track_order(order_id: Optional[int] = None) -> OrderOut:
     """Track the status (PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED) of an order."""
     async with AsyncSessionLocal() as db:
         try:
             user = await _get_authenticated_user(db)
-            return await commerce.track_order(db, user, order_id=order_id)
+            data = await commerce.track_order(db, user, order_id=order_id)
+            return OrderOut(**data)
         except GuardrailViolation as exc:
-            return _err(exc)
+            return OrderOut(**_err_dict(exc))
 
 
 @mcp_server.tool()
-async def cancel_order(order_id: int) -> dict[str, Any]:
+async def cancel_order(order_id: int) -> CancelOrderOut:
     """Cancel an active order if it has not yet gone out for delivery."""
     async with AsyncSessionLocal() as db:
         try:
             user = await _get_authenticated_user(db)
-            return await commerce.cancel_order(db, user, order_id=order_id)
+            data = await commerce.cancel_order(db, user, order_id=order_id)
+            return CancelOrderOut(**data)
         except GuardrailViolation as exc:
-            return _err(exc)
+            return CancelOrderOut(**_err_dict(exc))
 
 
 class BearerAuthMCPMiddleware:
@@ -236,6 +381,11 @@ class BearerAuthMCPMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+
+        # Normalize empty sub-path (when mounted at /mcp without trailing slash)
+        if scope.get("path", "") == "":
+            scope = dict(scope)
+            scope["path"] = "/"
 
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         auth_header = headers.get("authorization", "")
