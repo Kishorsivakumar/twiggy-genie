@@ -89,7 +89,7 @@ function accountView(m){
   mode=m;$('account-title').textContent=m==='login'?'Sign in':m==='signup'?'Create account':'Your profile';
   $('credentials').hidden=m==='profile';$('profile-fields').hidden=m==='login';$('switch').hidden=m==='profile';$('logout').hidden=m!=='profile';
   $('switch').textContent=m==='login'?'Create account':'Sign in';$('account-submit').textContent=m==='profile'?'Save profile':m==='signup'?'Create account':'Sign in';
-  $('account-error').textContent='';
+  $('account-error').textContent='';$('token-panel').hidden=m!=='profile';$('token-label').hidden=true;$('token-value').value='';
   if(profile){$('city').value=profile.city;$('address').value=profile.address;$('diet').value=profile.diet;$('allergens').value=profile.allergens.join(', ');$('profile-budget').value=profile.budget}
 }
 $('auth-btn').onclick=()=>{accountView(profile?'profile':'login');$('account').showModal()};
@@ -114,3 +114,5 @@ $('logout').onclick=async()=>{
   token='';sessionStorage.removeItem('twiggy-token');profile=null;$('account').close();label();renderCart({items:[],total:0,budget:500});
 };
 loadProfile();
+
+$('token-btn').onclick=async()=>{try{const r=await api('/api/auth/token','POST',{});$('token-value').value=r.token;$('token-label').hidden=false;$('token-value').select()}catch(e){$('account-error').textContent=e.message}};

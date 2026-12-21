@@ -60,6 +60,8 @@ test('real streamable HTTP MCP client and bearer isolation',async()=>{
     assert.equal((await fetch(url+'/mcp',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).status,401);
     client=new Client({name:'test-client',version:'1.0.0'});
     await client.connect(new StreamableHTTPClientTransport(new URL(url+'/mcp'),{requestInit:{headers:{Authorization:'Bearer '+token}}}));
+    const issued=await fetch(url+'/api/auth/token',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{}'});
+    assert.ok((await issued.json()).token);
     const list=await client.listTools();assert.equal(list.tools.length,8);
     const search=await client.callTool({name:'search_restaurants',arguments:{max_price:300}});
     assert.ok(search.structuredContent.restaurants.length);

@@ -55,6 +55,7 @@ export function createApp(db=openDb()){
     res.status(201).json(session(res,c.createUser(db,profile,email,password)));
   }));
   app.post('/api/auth/login',throttle,safe((req,res)=>res.json(session(res,c.login(db,req.body.email,req.body.password)))));
+  app.post('/api/auth/token',auth(),safe((req,res)=>res.json({token:c.issueToken(db,req.user)})));
   app.post('/api/auth/logout',auth(),safe((req,res)=>{
     db.prepare('DELETE FROM sessions WHERE hash=?').run((awaitHash(req.token)));
     res.clearCookie('twiggy_session',{path:'/'}).json({ok:true});
