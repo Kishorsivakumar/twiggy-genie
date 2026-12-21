@@ -12,7 +12,7 @@ const intentSchema=z.object({
   diet:z.enum(['veg','jain','eggetarian','nonveg']).optional(), allergens:z.array(z.string()).optional(),orderId:z.string().optional()
 });
 const words={one:1,two:2,three:3,four:4,five:5,six:6};
-const cuisines=['north indian','south indian','chinese','biryani','street food','healthy','desserts','seafood'];
+const cuisines=['north indian','south indian','chinese','street food','healthy','desserts','seafood'];
 function parse(text){
   const t=text.toLowerCase().replace(/[’]/g,"'")
     .replace(/\bkam (?:teekha|tikh[aai])\b/g,'less spicy')
@@ -170,7 +170,7 @@ export async function runChat({url,token,text,state={},emit}){
           const words=intent.dish.split(' '),protein=words.find(w=>['chicken','paneer','fish','prawn','egg','mutton','tofu'].includes(w));
           const terms=[...new Set([words.at(-1),protein].filter(Boolean))],names=[];
           for(const term of terms){
-            const alternatives=await call('search_restaurants',{dish_name:term,max_price:Math.max(1,Math.floor((Math.min(constraints.maxPrice||Infinity,cart.budget)-cart.total)/(intent.quantity||1))),limit:20,
+            const alternatives=await call('search_restaurants',{dish_name:term,...(constraints.cuisine?{cuisine:constraints.cuisine}:{}),max_price:Math.max(1,Math.floor((Math.min(constraints.maxPrice||Infinity,cart.budget)-cart.total)/(intent.quantity||1))),limit:20,
               ...(constraints.minSpice!=null?{min_spice:constraints.minSpice}:{}),...(constraints.maxSpice!=null?{max_spice:constraints.maxSpice}:{})});
             for(const r of alternatives.restaurants){
               if(cart.items.length&&cart.items[0].restaurant_id!==r.id)continue;
