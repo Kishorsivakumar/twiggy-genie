@@ -25,7 +25,7 @@ test('guardrails, isolation and confirmation binding',()=>{
   const d=c.search(db,u.id,{max_price:250}).flatMap(r=>c.menu(db,u.id,r.id).dishes).find(d=>d.price<=250);
   c.mutateCart(db,u.id,d.id);
   assert.equal(c.cart(db,other.id).total,0);
-  const p=c.preview(db,u.id);
+  const p=c.preview(db,u.id);assert.equal(p.confirmation_id,p.confirmationId);
   assert.throws(()=>c.place(db,other.id,p.confirmationId),/confirmation/);
   c.mutateCart(db,u.id,d.id,2,'set');
   assert.throws(()=>c.place(db,u.id,p.confirmationId),/changed/);

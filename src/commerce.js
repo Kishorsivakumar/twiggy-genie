@@ -7,7 +7,7 @@ const norm=s=>String(s).trim().toLowerCase().replace(/[\s-]+/g,'_');
 const aliases={peanuts:'peanut',groundnut:'peanut',groundnuts:'peanut',dairy:'milk',eggs:'egg',nuts:'tree_nut',tree_nuts:'tree_nut',dairy:'milk',soybeans:'soy',gluten:'wheat',seafood:'fish'};
 export function normalizeAllergens(a){
   if(!Array.isArray(a)) fail('Allergens must be an array');
-  return [...new Set(a.map(x=>{let k=norm(x);k=aliases[k]||k;if(!knownAllergens.includes(k))fail('Unknown allergen: '+x);return k}))];
+  return [...new Set(a.flatMap(x=>{let k=norm(x);if(k==='nuts')return ['peanut','tree_nut'];if(k==='seafood')return ['fish','shellfish'];k=aliases[k]||k;if(!knownAllergens.includes(k))fail('Unknown allergen: '+x);return [k]}))];
 }
 export function profileOf(p){
   const diet=norm(p.diet||'veg');
@@ -131,7 +131,7 @@ export function preview(db,id){
   return transaction(db,()=>{
     const [c,p]=checkedCart(db,id),confirmationId=randomBytes(24).toString('base64url'),expires=Date.now()+300000;
     db.prepare('INSERT INTO confirmations(id,user_id,digest,expires) VALUES(?,?,?,?)').run(confirmationId,id,digest(c,p),expires);
-    return {confirmationId,expires,cart:c,address:p.address,requiresAdditionalConfirmation:c.total>2000};
+    return {confirmationId,confirmation_id:confirmationId,expires,cart:c,address:p.address,requiresAdditionalConfirmation:c.total>2000};
   });
 }
 export function place(db,id,confirmationId,acknowledgeHighBudget=false){
