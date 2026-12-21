@@ -66,8 +66,9 @@ test('real streamable HTTP MCP client and bearer isolation',async()=>{
     const bad=await client.callTool({name:'place_order',arguments:{confirmation_id:'invalid'}});
     assert.equal(bad.isError,true);
     const chat=await fetch(url+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({text:'Order mild Jain food under 300'})});
-    const body=await chat.text();assert.match(body,/Reply yes to confirm/);
+    const decode=body=>body.split('\n\n').filter(x=>x.startsWith('data: ')).map(x=>JSON.parse(x.slice(6))).filter(x=>x.type==='delta').map(x=>x.text).join('');
+    const body=decode(await chat.text());assert.match(body,/Reply yes to confirm/);
     const confirmed=await fetch(url+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({text:'yes'})});
-    assert.match(await confirmed.text(),/Order placed/);
+    assert.match(decode(await confirmed.text()),/Order placed/);
   }finally{if(client)await client.close();await new Promise(r=>server.close(r));db.close()}
 });
