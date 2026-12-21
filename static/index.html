@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Twiggy Genie — AI Food Ordering over MCP</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">🧞‍♂️</span>
+        <div>
+          <h1>Twiggy Genie</h1>
+          <p class="subtitle">AI Food Ordering · Streamable HTTP MCP · 6 Cities</p>
+        </div>
+      </div>
+
+      <div class="user-controls">
+        <div id="auth-status" class="pill">Not signed in</div>
+        <button id="demo-login-btn" class="btn btn-primary">Demo Login (Aarav · Veg · No Peanuts)</button>
+        <button id="open-profile-btn" class="btn btn-ghost">Profile</button>
+        <button id="group-order-btn" class="btn btn-ghost" title="Create shared group order link">Group Link</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- Left: Streaming Genie Chat + Visible Tool Calls -->
+      <section class="chat-panel card">
+        <div class="panel-header">
+          <h2>Genie Chat</h2>
+          <div class="quick-prompts">
+            <button class="chip" data-prompt="Order something spicy under ₹300 that arrives in 30 minutes, no peanuts">Spicy &lt; ₹300, &lt; 30m</button>
+            <button class="chip" data-prompt="make it two">Make it two</button>
+            <button class="chip" data-prompt="swap for something less spicy">Less spicy</button>
+            <button class="chip" data-prompt="yes">Yes, confirm</button>
+            <button class="chip" data-prompt="track my order">Track order</button>
+          </div>
+        </div>
+
+        <div id="chat-messages" class="chat-messages">
+          <div class="msg assistant">
+            <div class="msg-bubble">
+              Hi! I'm <strong>Twiggy Genie</strong>. Sign in (or click <em>Demo Login</em>) and tell me what you're craving — in English or Hinglish!
+              I respect your diet, allergens, and budget, and I'll always show a cart preview before placing an order.
+            </div>
+          </div>
+        </div>
+
+        <form id="chat-form" class="chat-input-bar">
+          <button type="button" id="voice-btn" class="btn btn-ghost" title="Voice input (Web Speech API)">🎤</button>
+          <input id="chat-input" type="text" placeholder="e.g. Order something spicy under ₹300 in 30 mins, no peanuts..." autocomplete="off" />
+          <button type="submit" class="btn btn-primary">Send</button>
+        </form>
+      </section>
+
+      <!-- Right: Live Cart + Active Order Tracker + Profile Modal -->
+      <aside class="side-panel">
+        <section class="card cart-card">
+          <div class="panel-header">
+            <h2>Live Cart</h2>
+            <button id="clear-cart-btn" class="btn btn-xs btn-ghost">Clear</button>
+          </div>
+          <div id="cart-body" class="cart-body">
+            <p class="muted">Cart is empty.</p>
+          </div>
+          <div class="cart-actions">
+            <button id="preview-btn" class="btn btn-secondary" disabled>Preview Order</button>
+            <button id="confirm-btn" class="btn btn-primary" disabled>Place Order</button>
+          </div>
+        </section>
+
+        <section class="card tracker-card">
+          <div class="panel-header">
+            <h2>Live Order Tracker</h2>
+            <span id="sse-badge" class="badge">SSE Idle</span>
+          </div>
+          <div id="order-tracker" class="tracker-body">
+            <p class="muted">No active orders yet.</p>
+          </div>
+        </section>
+
+        <section class="card mcp-card">
+          <div class="panel-header">
+            <h2>MCP Connection</h2>
+          </div>
+          <p class="muted small">Endpoint: <code>/mcp</code> (Streamable HTTP)</p>
+          <p class="muted small">Bearer token: <code id="mcp-token-preview">Sign in to view</code></p>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Profile & Auth Modal -->
+  <div id="profile-modal" class="modal hidden">
+    <div class="modal-content card">
+      <div class="panel-header">
+        <h2>User Profile &amp; Guardrails</h2>
+        <button id="close-profile-btn" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <form id="profile-form" class="profile-form">
+        <label>City
+          <select id="prof-city">
+            <option>Bengaluru</option>
+            <option>Mumbai</option>
+            <option>Delhi</option>
+            <option>Hyderabad</option>
+            <option>Chennai</option>
+            <option>Pune</option>
+          </select>
+        </label>
+        <label>Diet
+          <select id="prof-diet">
+            <option value="veg">Veg</option>
+            <option value="jain">Jain</option>
+            <option value="eggetarian">Eggetarian</option>
+            <option value="nonveg">Non-Veg</option>
+          </select>
+        </label>
+        <label>Allergens (comma-separated)
+          <input id="prof-allergens" type="text" placeholder="peanuts, dairy, gluten" />
+        </label>
+        <label>Default Budget (₹)
+          <input id="prof-budget" type="number" min="50" step="50" value="500" />
+        </label>
+        <label>Delivery Address
+          <input id="prof-address" type="text" />
+        </label>
+        <button type="submit" class="btn btn-primary">Save Profile</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
