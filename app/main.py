@@ -20,6 +20,7 @@ from app.order_simulator import run_order_simulator
 from app.seed import seed_database
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+DIST_DIR = STATIC_DIR / "dist"
 
 
 @asynccontextmanager
@@ -85,6 +86,8 @@ class ExactMCPASGIRoute(BaseRoute):
 # Mount authenticated Streamable HTTP MCP server at /mcp (both /mcp and /mcp/ without 307 redirect)
 app.router.routes.append(ExactMCPASGIRoute(build_mcp_asgi_app()))
 
+if (DIST_DIR / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(DIST_DIR / "assets")), name="assets")
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -96,4 +99,7 @@ async def health():
 
 @app.get("/")
 async def index():
+    dist_index = DIST_DIR / "index.html"
+    if dist_index.exists():
+        return FileResponse(dist_index)
     return FileResponse(STATIC_DIR / "index.html")
