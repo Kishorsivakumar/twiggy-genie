@@ -25,3 +25,7 @@ ETA combines dish preparation time with travel time derived from the distance be
 ## Deployment boundaries
 
 This single-process implementation targets a small demonstration. SQLite and in-memory request locks are intended for one instance. A production deployment should use a shared transactional database, distributed rate limiting, HTTPS, managed secrets and a real location service. The public evaluation-token endpoint is intentionally unauthenticated for the test contract and should be disabled in a real service.
+
+## Evaluation lesson
+
+The initial evaluation could not preview chicken biryani for cases 15 and 29 because those cities had no matching dish. Genie now offers available alternatives and waits for an explicit selection. The evaluation records when a simulated user chooses an alternative.

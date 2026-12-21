@@ -14,7 +14,12 @@ const intentSchema=z.object({
 const words={one:1,two:2,three:3,four:4,five:5,six:6};
 const cuisines=['north indian','south indian','chinese','biryani','street food','healthy','desserts','seafood'];
 function parse(text){
-  const t=text.toLowerCase().replace(/[’]/g,"'");
+  const t=text.toLowerCase().replace(/[’]/g,"'")
+    .replace(/\bkam (?:teekha|tikh[aai])\b/g,'less spicy')
+    .replace(/\b(teekha|tikh[aai])\b/g,'spicy')
+    .replace(/\b(shakahari|shakahaar[iy])\b/g,'vegetarian')
+    .replace(/\bbina moongfali\b/g,'no peanuts')
+    .replace(/\b(?:do|teen) kar do\b/g,m=>m.startsWith('do')?'make it two':'make it three');
   const dish=foodNames.find(n=>t.includes(n));
   const restaurantName=t.match(/\bfrom\s+(.+?)(?:,|$)/)?.[1]?.trim();
   const q=t.match(/\b(?:make (?:it|them)|quantity(?: to)?|add|order|want|get)\s+(\d+|one|two|three|four|five|six)\b/);
@@ -78,7 +83,16 @@ export async function runChat({url,token,text,state={},emit}){
   };
   const reply=message=>({message,state});
   try{
-    const t=text.trim(),yes=/^(yes|yes please|confirm|place (?:the )?order|haan|ha|yep)[.! ]*$/i.test(t);
+    let t=text.trim();
+    const choice=/^(?:the )?(first|second|1st|2nd)(?: one)?[.! ]*$/i.exec(t);
+    if(choice&&state.alternatives){
+      const i=/^(first|1st)$/i.test(choice[1])?0:1,selected=state.alternatives.names[i];
+      if(!selected)return reply('Which of the available options would you prefer?');
+      t='order '+state.alternatives.quantity+' '+selected;delete state.alternatives;
+    }else if(state.alternatives&&/^(yes|yes please|yep)[.! ]*$/i.test(t)){
+      return reply('Which option would you prefer?');
+    }else delete state.alternatives;
+    const yes=/^(yes|yes please|confirm|place (?:the )?order|haan|ha|yep)[.! ]*$/i.test(t);
     if(yes&&state.preview){
       if(state.preview.requiresAdditionalConfirmation&&!state.highAcknowledged){
         state.highAcknowledged=true;
@@ -153,21 +167,27 @@ export async function runChat({url,token,text,state={},emit}){
           if(d&&d.price*intent.quantity+cart.total>2000)return reply('That quantity would exceed ₹2,000 and your budget. Would you like a smaller quantity or to update your budget?');
         }
         if(intent.dish){
-          const last=intent.dish.split(' ').at(-1);
-          const alternatives=await call('search_restaurants',{dish_name:last,max_price:Math.max(1,Math.floor((Math.min(constraints.maxPrice||Infinity,cart.budget)-cart.total)/(intent.quantity||1))),limit:20,
-            ...(constraints.minSpice!=null?{min_spice:constraints.minSpice}:{}),...(constraints.maxSpice!=null?{max_spice:constraints.maxSpice}:{})});
-          const names=[];
-          for(const r of alternatives.restaurants){
-            if(cart.items.length&&cart.items[0].restaurant_id!==r.id)continue;
-            const m=await call('get_menu',{restaurant_id:r.id});
-            for(const d of m.dishes.filter(x=>matches(x,last)&&allowed(x,constraints))){
-              const name=d.name.replace(/ \((Regular|Special|Large|Combo)\)$/i,'');
-              if(!names.includes(name)&&d.price*(intent.quantity||1)+cart.total<=Math.min(constraints.maxPrice||Infinity,cart.budget))names.push(name);
+          const words=intent.dish.split(' '),protein=words.find(w=>['chicken','paneer','fish','prawn','egg','mutton','tofu'].includes(w));
+          const terms=[...new Set([words.at(-1),protein].filter(Boolean))],names=[];
+          for(const term of terms){
+            const alternatives=await call('search_restaurants',{dish_name:term,max_price:Math.max(1,Math.floor((Math.min(constraints.maxPrice||Infinity,cart.budget)-cart.total)/(intent.quantity||1))),limit:20,
+              ...(constraints.minSpice!=null?{min_spice:constraints.minSpice}:{}),...(constraints.maxSpice!=null?{max_spice:constraints.maxSpice}:{})});
+            for(const r of alternatives.restaurants){
+              if(cart.items.length&&cart.items[0].restaurant_id!==r.id)continue;
+              const m=await call('get_menu',{restaurant_id:r.id});
+              for(const d of m.dishes.filter(x=>matches(x,term)&&allowed(x,constraints))){
+                const name=d.name.replace(/ \((Regular|Special|Large|Combo)\)$/i,'');
+                if(!names.includes(name)&&d.price*(intent.quantity||1)+cart.total<=Math.min(constraints.maxPrice||Infinity,cart.budget))names.push(name);
+                if(names.length>=2)break;
+              }
               if(names.length>=2)break;
             }
             if(names.length>=2)break;
           }
-          if(names.length)return reply('I could not find '+intent.dish+' within your constraints. Would you prefer '+names.join(' or ')+'?');
+          if(names.length){
+            state.alternatives={names,quantity:intent.quantity||1};
+            return reply('I could not find '+intent.dish+' within your constraints. Would you prefer '+names.join(' or ')+'? You can choose the first or second option.');
+          }
         }
         return reply('I could not find an available dish meeting your diet, allergy, budget and delivery constraints. What would you like to change?');
       }

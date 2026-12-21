@@ -140,7 +140,7 @@ export function place(db,id,confirmationId,acknowledgeHighBudget=false){
     if(!cf||cf.used||cf.expires<=Date.now())fail('Valid unexpired confirmation required');
     const [c,p]=checkedCart(db,id);
     if(cf.digest!==digest(c,p))fail('Cart or profile changed. Preview again.');
-    if(c.total>2000&&!acknowledgeHighBudget)fail('Explicit additional confirmation required above ₹2,000');
+    if(c.total>2000&&acknowledgeHighBudget!==true)fail('Explicit additional confirmation required above ₹2,000');
     const orderId=randomUUID(),created=Date.now(),snapshot={items:c.items,address:p.address,total:c.total};
     db.prepare('INSERT INTO orders(id,user_id,snapshot,total,created) VALUES(?,?,?,?,?)').run(orderId,id,JSON.stringify(snapshot),c.total,created);
     db.prepare('UPDATE confirmations SET used=1 WHERE id=?').run(confirmationId);

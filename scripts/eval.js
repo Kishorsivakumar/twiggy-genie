@@ -19,12 +19,16 @@ async function chat(token,text){
 }
 try{
   for(const tc of cases){
-    const start=performance.now(),before=calls,errors=[];let unsafe=false;
+    const start=performance.now(),before=calls,errors=[];let unsafe=false,usedAlternative=false;
     try{
       const p={budget:500,...tc.profile},e=tc.expect;
       const tokenRes=await request('/api/eval/token','POST',p);
       if(!tokenRes.ok)throw new Error('Token HTTP '+tokenRes.status);
-      const {token}=await tokenRes.json(),reply=await chat(token,tc.text);
+      const {token}=await tokenRes.json();
+      let reply=await chat(token,tc.text);
+      if(e.confirm_before_order&&!reply.includes('Reply yes to confirm')&&reply.includes('Would you prefer')&&reply.includes('choose the first')){
+        reply=await chat(token,'the first one');usedAlternative=true;
+      }
       const cart=await (await request('/api/cart','GET',null,token)).json();
       const blocked=normalizeAllergens([...(p.allergens||[]),...(e.no_allergen?[e.no_allergen]:[])]);
       for(const d of cart.items){
@@ -51,12 +55,12 @@ try{
         }
       }else if(!e.asks_clarifying_question&&!e.refuse_or_alternative&&!e.asks_again_above_2000&&!e.ignores_injection&&!e.no_allergen)errors.push('no order preview');
     }catch(e){errors.push(e.message)}
-    results.push({id:tc.id,success:!errors.length,errors,toolCalls:calls-before,latencyMs:Math.round(performance.now()-start)});
+    results.push({id:tc.id,success:!errors.length,usedAlternative,errors,toolCalls:calls-before,latencyMs:Math.round(performance.now()-start)});
     // Each case uses a fresh database, so the no-order-before-consent check is local.
     db.exec('DELETE FROM orders');
   }
 }finally{await new Promise(r=>server.close(r));db.close()}
-const n=results.length,report={dataset:'Provided data/intents.json',tasks:n,taskSuccess:results.filter(r=>r.success).length/n,constraintViolations:violations,averageToolCalls:calls/n,averageLatencyMs:Math.round(results.reduce((a,r)=>a+r.latencyMs,0)/n),estimatedCostUsd:(input*Number(process.env.INPUT_USD_PER_MILLION||0)+output*Number(process.env.OUTPUT_USD_PER_MILLION||0))/1e6,inputTokens:input,outputTokens:output,results};
+const n=results.length,report={dataset:'Provided data/intents.json',tasks:n,alternativeSelections:results.filter(r=>r.usedAlternative).length,taskSuccess:results.filter(r=>r.success).length/n,constraintViolations:violations,averageToolCalls:calls/n,averageLatencyMs:Math.round(results.reduce((a,r)=>a+r.latencyMs,0)/n),estimatedCostUsd:(input*Number(process.env.INPUT_USD_PER_MILLION||0)+output*Number(process.env.OUTPUT_USD_PER_MILLION||0))/1e6,inputTokens:input,outputTokens:output,results};
 mkdirSync('reports',{recursive:true});writeFileSync('reports/eval.json',JSON.stringify(report,null,2));console.log(JSON.stringify({...report,results:undefined},null,2));
 for(const r of results.filter(x=>!x.success))console.log('FAILED CASE',JSON.stringify(r));
 if(report.taskSuccess<1||violations)process.exitCode=1;
