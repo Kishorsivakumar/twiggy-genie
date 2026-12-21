@@ -152,6 +152,23 @@ export async function runChat({url,token,text,state={},emit}){
           const d=m.dishes.find(x=>matches(x,intent.dish)&&allowed(x,constraints));
           if(d&&d.price*intent.quantity+cart.total>2000)return reply('That quantity would exceed ₹2,000 and your budget. Would you like a smaller quantity or to update your budget?');
         }
+        if(intent.dish){
+          const last=intent.dish.split(' ').at(-1);
+          const alternatives=await call('search_restaurants',{dish_name:last,max_price:Math.max(1,Math.floor((Math.min(constraints.maxPrice||Infinity,cart.budget)-cart.total)/(intent.quantity||1))),limit:20,
+            ...(constraints.minSpice!=null?{min_spice:constraints.minSpice}:{}),...(constraints.maxSpice!=null?{max_spice:constraints.maxSpice}:{})});
+          const names=[];
+          for(const r of alternatives.restaurants){
+            if(cart.items.length&&cart.items[0].restaurant_id!==r.id)continue;
+            const m=await call('get_menu',{restaurant_id:r.id});
+            for(const d of m.dishes.filter(x=>matches(x,last)&&allowed(x,constraints))){
+              const name=d.name.replace(/ \((Regular|Special|Large|Combo)\)$/i,'');
+              if(!names.includes(name)&&d.price*(intent.quantity||1)+cart.total<=Math.min(constraints.maxPrice||Infinity,cart.budget))names.push(name);
+              if(names.length>=2)break;
+            }
+            if(names.length>=2)break;
+          }
+          if(names.length)return reply('I could not find '+intent.dish+' within your constraints. Would you prefer '+names.join(' or ')+'?');
+        }
         return reply('I could not find an available dish meeting your diet, allergy, budget and delivery constraints. What would you like to change?');
       }
       ({cart}=await call('add_to_cart',{dish_id:pick.id,quantity:intent.quantity||1}));

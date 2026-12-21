@@ -58,4 +58,5 @@ try{
 }finally{await new Promise(r=>server.close(r));db.close()}
 const n=results.length,report={dataset:'Provided data/intents.json',tasks:n,taskSuccess:results.filter(r=>r.success).length/n,constraintViolations:violations,averageToolCalls:calls/n,averageLatencyMs:Math.round(results.reduce((a,r)=>a+r.latencyMs,0)/n),estimatedCostUsd:(input*Number(process.env.INPUT_USD_PER_MILLION||0)+output*Number(process.env.OUTPUT_USD_PER_MILLION||0))/1e6,inputTokens:input,outputTokens:output,results};
 mkdirSync('reports',{recursive:true});writeFileSync('reports/eval.json',JSON.stringify(report,null,2));console.log(JSON.stringify({...report,results:undefined},null,2));
+for(const r of results.filter(x=>!x.success))console.log('FAILED CASE',JSON.stringify(r));
 if(report.taskSuccess<1||violations)process.exitCode=1;
