@@ -5,7 +5,6 @@ import {
   cuisineImg,
   FALLBACK_FOOD_SVG,
   formatSafeMarkdown,
-  humanizeToolCall,
 } from "./api.js";
 
 function FoodImg({ src, alt }) {
@@ -750,12 +749,6 @@ export default function App() {
                 <div className="chat-messages">
                   {messages.map((m, idx) => (
                     <div key={idx} className={`msg ${m.role}`}>
-                      {m.tools?.map((tc, tIdx) => (
-                        <details key={tIdx} className="tool-activity">
-                          <summary>{humanizeToolCall(tc)} ({tc.duration_ms}ms)</summary>
-                          <pre>{JSON.stringify({ tool: tc.tool, args: tc.args, result: tc.result }, null, 2)}</pre>
-                        </details>
-                      ))}
                       <div className="msg-bubble" dangerouslySetInnerHTML={{ __html: formatSafeMarkdown(m.text) }} />
                     </div>
                   ))}

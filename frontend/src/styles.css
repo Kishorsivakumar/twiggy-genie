@@ -373,7 +373,25 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .msg { max-width: 85%; display: flex; flex-direction: column; gap: 6px; }
 .msg.user { align-self: flex-end; }
 .msg.assistant { align-self: flex-start; }
-.msg-bubble { padding: 12px 15px; border-radius: 14px; font-size: 14px; white-space: pre-wrap; }
+.msg-bubble { padding: 14px 18px; border-radius: 16px; font-size: 14px; line-height: 1.6; }
+.msg-bubble p { margin: 0 0 8px 0; }
+.msg-bubble p:last-child { margin-bottom: 0; }
+.msg-bubble ul.chat-bullets {
+  margin: 8px 0 10px 0;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style-type: disc;
+}
+.msg-bubble ul.chat-bullets li::marker { color: var(--glacier-600); }
+.msg-bubble code {
+  background: var(--glacier-100);
+  color: var(--glacier-700);
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+}
 .msg.user .msg-bubble {
   background: linear-gradient(135deg, var(--glacier-500), var(--glacier-600));
   color: var(--white);

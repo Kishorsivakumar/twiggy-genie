@@ -39,10 +39,34 @@ export function formatSafeMarkdown(text) {
   const escaped = (text || "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-  return escaped
+    .replace(/>/g, "&gt;")
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/`([^`]+)`/g, "<code>$1</code>");
+
+  const lines = escaped.split(/\r?\n/);
+  const out = [];
+  let inList = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (/^[-•*]\s+/.test(line)) {
+      if (!inList) {
+        out.push('<ul class="chat-bullets">');
+        inList = true;
+      }
+      out.push(`<li>${line.replace(/^[-•*]\s+/, "")}</li>`);
+    } else {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      if (line) {
+        out.push(`<p>${line}</p>`);
+      }
+    }
+  }
+  if (inList) out.push("</ul>");
+  return out.join("");
 }
 
 export function humanizeToolCall(tc) {

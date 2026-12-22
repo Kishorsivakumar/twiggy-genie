@@ -707,7 +707,6 @@ async function sendGenieMessage(text) {
         if (!block.startsWith("data: ")) continue;
         const ev = JSON.parse(block.slice(6));
         if (ev.type === "tool_call") {
-          appendToolActivity(wrap, ev);
           if (ev.tool === "place_order" && !ev.result?.error) {
             state.widgetDismissedId = null;
             state.widgetMinimized = false;
