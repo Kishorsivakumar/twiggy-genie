@@ -99,11 +99,13 @@ export default function App() {
 
   // Genie state
   const [speakReplies, setSpeakReplies] = useState(false);
+  const [isListening, setIsListening] = useState(false);
   const [weatherTemp, setWeatherTemp] = useState(null);
   const [groupOrderId, setGroupOrderId] = useState(() => new URLSearchParams(window.location.search).get("group") || "");
   const [groupData, setGroupData] = useState(null);
   const [groupFriendName, setGroupFriendName] = useState("Friend");
   const [groupDishId, setGroupDishId] = useState("D0001");
+  const [groupDishes, setGroupDishes] = useState([]);
   const [sessions, setSessions] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem("twiggy_sessions") || '[{"id":"default","title":"Current Order Chat"}]');
@@ -293,9 +295,38 @@ export default function App() {
     if (!groupOrderId) return;
     fetch(`/api/group-orders/${encodeURIComponent(groupOrderId)}`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (d) setGroupData(d); })
+      .then((d) => {
+        if (d) {
+          setGroupData(d);
+          if (token) {
+            apiFetch(`/api/dishes/search?city=${encodeURIComponent(d.city)}`, token)
+              .then((res) => {
+                const list = res.dishes || [];
+                setGroupDishes(list);
+                if (list[0]) setGroupDishId(list[0].id);
+              })
+              .catch(() => {});
+          }
+        }
+      })
       .catch(() => {});
-  }, [groupOrderId]);
+  }, [groupOrderId, token]);
+
+  async function openOrCreateGroupOrder() {
+    if (!requireAuth()) return;
+    if (groupOrderId && groupData) {
+      setGroupData({ ...groupData });
+      return;
+    }
+    try {
+      const grp = await apiFetch("/api/group-orders", token, { method: "POST" });
+      setGroupOrderId(grp.group_id);
+      setGroupData(grp);
+      showToast("Group order created! Share the link with friends.", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
 
   function requireAuth() {
     if (user) return true;
@@ -488,6 +519,9 @@ export default function App() {
           </nav>
 
           <div className="nav-actions">
+            <button className="btn btn-ghost btn-sm" onClick={openOrCreateGroupOrder} title="Start or open a shared group order">
+              Group Order
+            </button>
             <button className="btn btn-soft" onClick={() => setView("cart")} aria-label="Open Cart">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
               <span>Cart</span>
@@ -811,17 +845,23 @@ export default function App() {
                   </div>
                   <div className="panel-actions">
                     <button
-                      className="btn btn-ghost btn-sm"
+                      className={`btn btn-sm ${isListening ? "btn-primary" : "btn-ghost"}`}
                       onClick={() => {
                         const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
                         if (!SpeechRec) return showToast("Web Speech API not supported in this browser.", "error");
                         const rec = new SpeechRec();
                         rec.lang = "en-IN";
-                        rec.onresult = (ev) => sendGenieMessage(ev.results[0][0].transcript);
+                        setIsListening(true);
+                        rec.onresult = (ev) => {
+                          setIsListening(false);
+                          sendGenieMessage(ev.results[0][0].transcript);
+                        };
+                        rec.onerror = () => setIsListening(false);
+                        rec.onend = () => setIsListening(false);
                         rec.start();
                       }}
                     >
-                      Voice
+                      {isListening ? "Listening..." : "Voice In"}
                     </button>
                     <button
                       className={`btn btn-sm ${speakReplies ? "btn-primary" : "btn-ghost"}`}
@@ -832,13 +872,7 @@ export default function App() {
                     </button>
                     <button
                       className="btn btn-soft btn-sm"
-                      onClick={async () => {
-                        if (!requireAuth()) return;
-                        const grp = await apiFetch("/api/group-orders", token, { method: "POST" });
-                        setGroupOrderId(grp.group_id);
-                        setGroupData(grp);
-                        setMessages((prev) => [...prev, { role: "assistant", text: `Group Order created! Share this link with friends: ${window.location.origin}${grp.share_url}`, tools: [] }]);
-                      }}
+                      onClick={openOrCreateGroupOrder}
                     >
                       Group Link
                     </button>
@@ -1210,7 +1244,25 @@ export default function App() {
               <h2>Group Order ({groupData.group_id})</h2>
               <button className="btn btn-ghost btn-xs" onClick={() => { setGroupData(null); setGroupOrderId(""); }}>✕</button>
             </div>
-            <p className="muted small">City: {groupData.city} · Friends can add items using this shared link.</p>
+            <p className="muted small">City: {groupData.city} · Share link with friends:</p>
+            <div style={{ display: "flex", gap: 6, margin: "6px 0 10px" }}>
+              <input
+                type="text"
+                readOnly
+                value={`${window.location.origin}/?group=${groupData.group_id}`}
+                style={{ flex: 1, fontSize: 12, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--glacier-200)" }}
+              />
+              <button
+                type="button"
+                className="btn btn-soft btn-xs"
+                onClick={() => {
+                  navigator.clipboard?.writeText(`${window.location.origin}/?group=${groupData.group_id}`);
+                  showToast("Group link copied!", "success");
+                }}
+              >
+                Copy
+              </button>
+            </div>
             <div style={{ margin: "12px 0", maxHeight: 180, overflowY: "auto" }}>
               {!groupData.items?.length ? (
                 <div className="empty-state">No items added yet.</div>
@@ -1244,9 +1296,37 @@ export default function App() {
             >
               <div className="form-row">
                 <label>Your Name <input type="text" value={groupFriendName} onChange={(e) => setGroupFriendName(e.target.value)} required /></label>
-                <label>Dish ID <input type="text" value={groupDishId} onChange={(e) => setGroupDishId(e.target.value.toUpperCase())} placeholder="D0001" required /></label>
+                <label>
+                  Dish
+                  {groupDishes.length > 0 ? (
+                    <select value={groupDishId} onChange={(e) => setGroupDishId(e.target.value)}>
+                      {groupDishes.slice(0, 20).map((d) => (
+                        <option key={d.id} value={d.id}>{d.name} (₹{d.price})</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input type="text" value={groupDishId} onChange={(e) => setGroupDishId(e.target.value.toUpperCase())} placeholder="D0001" required />
+                  )}
+                </label>
               </div>
-              <button type="submit" className="btn btn-primary">Add Dish to Group Cart</button>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button type="submit" className="btn btn-primary" style={{ flex: 1 }}>Add Dish to Group Cart</button>
+                {token && groupData.items?.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-soft"
+                    onClick={async () => {
+                      for (const it of groupData.items) {
+                        await addDishToCart(it.dish_id, it.quantity);
+                      }
+                      setGroupData(null);
+                      setView("cart");
+                    }}
+                  >
+                    Import to My Cart
+                  </button>
+                )}
+              </div>
             </form>
           </div>
         </div>
