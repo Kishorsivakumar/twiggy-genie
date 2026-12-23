@@ -98,7 +98,6 @@ export default function App() {
   const [menuSafeOnly, setMenuSafeOnly] = useState(true);
 
   // Genie state
-  const [speakReplies, setSpeakReplies] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [weatherTemp, setWeatherTemp] = useState(null);
   const [groupOrderId, setGroupOrderId] = useState(() => new URLSearchParams(window.location.search).get("group") || "");
@@ -414,7 +413,7 @@ export default function App() {
     }
   }
 
-  async function sendGenieMessage(text) {
+  async function sendGenieMessage(text, { autoSpeak = false } = {}) {
     if (!requireAuth()) return;
     if (view !== "genie") setView("genie");
     const msgIdx = messages.length + 1;
@@ -454,7 +453,7 @@ export default function App() {
             );
           } else if (ev.type === "done") {
             setCart(ev.cart);
-            if (speakReplies && "speechSynthesis" in window) {
+            if (autoSpeak && "speechSynthesis" in window) {
               setMessages((prev) => {
                 const lastText = prev[msgIdx]?.text || "";
                 if (lastText) {
@@ -845,32 +844,6 @@ export default function App() {
                   </div>
                   <div className="panel-actions">
                     <button
-                      className={`btn btn-sm ${isListening ? "btn-primary" : "btn-ghost"}`}
-                      onClick={() => {
-                        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-                        if (!SpeechRec) return showToast("Web Speech API not supported in this browser.", "error");
-                        const rec = new SpeechRec();
-                        rec.lang = "en-IN";
-                        setIsListening(true);
-                        rec.onresult = (ev) => {
-                          setIsListening(false);
-                          sendGenieMessage(ev.results[0][0].transcript);
-                        };
-                        rec.onerror = () => setIsListening(false);
-                        rec.onend = () => setIsListening(false);
-                        rec.start();
-                      }}
-                    >
-                      {isListening ? "Listening..." : "Voice In"}
-                    </button>
-                    <button
-                      className={`btn btn-sm ${speakReplies ? "btn-primary" : "btn-ghost"}`}
-                      onClick={() => setSpeakReplies((s) => !s)}
-                      title="Toggle spoken replies (TTS)"
-                    >
-                      {speakReplies ? "Voice Out: ON" : "Voice Out"}
-                    </button>
-                    <button
                       className="btn btn-soft btn-sm"
                       onClick={openOrCreateGroupOrder}
                     >
@@ -909,7 +882,34 @@ export default function App() {
                     sendGenieMessage(t);
                   }}
                 >
-                  <input type="text" value={chatInput} onChange={(e) => setChatInput(e.target.value)} placeholder="Ask Genie in English or Hinglish..." />
+                  <button
+                    type="button"
+                    className={`btn btn-mic ${isListening ? "listening" : "btn-ghost"}`}
+                    aria-label="Voice order"
+                    title="Speak your order (auto-reads reply)"
+                    onClick={() => {
+                      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+                      if (!SpeechRec) return showToast("Web Speech API not supported in this browser.", "error");
+                      const rec = new SpeechRec();
+                      rec.lang = "en-IN";
+                      setIsListening(true);
+                      rec.onresult = (ev) => {
+                        setIsListening(false);
+                        sendGenieMessage(ev.results[0][0].transcript, { autoSpeak: true });
+                      };
+                      rec.onerror = () => setIsListening(false);
+                      rec.onend = () => setIsListening(false);
+                      rec.start();
+                    }}
+                  >
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                      <line x1="12" y1="19" x2="12" y2="23" />
+                      <line x1="8" y1="23" x2="16" y2="23" />
+                    </svg>
+                  </button>
+                  <input type="text" value={chatInput} onChange={(e) => setChatInput(e.target.value)} placeholder={isListening ? "Listening..." : "Ask Genie in English or Hinglish..."} />
                   <button type="submit" className="btn btn-primary">Send</button>
                 </form>
               </section>

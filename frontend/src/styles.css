@@ -415,8 +415,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 .tool-activity pre { margin-top: 6px; background: var(--white); padding: 8px; border-radius: 8px; overflow-x: auto; font-size: 11px; max-height: 150px; }
 
 .quick-replies { display: flex; gap: 6px; flex-wrap: wrap; }
-.chat-input-bar { display: flex; gap: 8px; }
+.chat-input-bar { display: flex; gap: 8px; align-items: center; }
 .chat-input-bar input { flex: 1; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--glacier-200); background: var(--white); }
+.btn-mic { padding: 10px 12px; border-radius: 12px; }
+.btn-mic.listening {
+  background: var(--danger);
+  color: var(--white);
+  animation: pulseDot 1.2s infinite ease-in-out;
+}
 
 .safety-box {
   background: linear-gradient(135deg, var(--glacier-100), #FFFFFF);
