@@ -6,6 +6,7 @@ import {
   FALLBACK_FOOD_SVG,
   formatSafeMarkdown,
   humanizeToolCall,
+  playBellSound,
 } from "./api.js";
 
 const CITY_COORDS = {
@@ -211,6 +212,7 @@ export default function App() {
         const data = JSON.parse(ev.data);
         if (data.type === "order_status") {
           showToast(`Order #${data.order_id} is now ${data.status}`, "success");
+          if (data.status === "DELIVERED") playBellSound("delivered");
           setMessages((prev) => [
             ...prev,
             {
@@ -406,6 +408,7 @@ export default function App() {
       setWidgetDismissedId(null);
       setWidgetMinimized(false);
       await refreshUserAndCart(token);
+      playBellSound("placed");
       showToast(`Order #${ord.order_id} placed!`, "success");
       setView("orders");
     } catch (err) {
@@ -445,6 +448,7 @@ export default function App() {
             if (ev.tool === "place_order" && !ev.result?.error) {
               setWidgetDismissedId(null);
               setWidgetMinimized(false);
+              playBellSound("placed");
               syncOrders(token);
             }
           } else if (ev.type === "token") {
