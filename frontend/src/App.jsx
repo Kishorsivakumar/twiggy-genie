@@ -5,7 +5,39 @@ import {
   cuisineImg,
   FALLBACK_FOOD_SVG,
   formatSafeMarkdown,
+  humanizeToolCall,
 } from "./api.js";
+
+const CITY_COORDS = {
+  Bengaluru: [12.9716, 77.5946],
+  Mumbai: [19.076, 72.8777],
+  Delhi: [28.6139, 77.209],
+  Hyderabad: [17.385, 78.4867],
+  Chennai: [13.0827, 80.2707],
+  Pune: [18.5204, 73.8567],
+};
+
+function getTimeAndWeatherSuggestion(city, tempC) {
+  const hr = new Date().getHours();
+  if (tempC !== null && tempC >= 30) {
+    return {
+      title: `${tempC}°C & Warm in ${city}`,
+      prompt: "Order Healthy under 350",
+      subtitle: "Cool down with a fresh Healthy bowl or cold dessert.",
+    };
+  }
+  if (tempC !== null && tempC <= 22) {
+    return {
+      title: `${tempC}°C & Breezy in ${city}`,
+      prompt: "Order something spicy under 300",
+      subtitle: "Perfect weather for hot chai, pakoras, or spicy biryani.",
+    };
+  }
+  if (hr < 11) return { title: `Morning in ${city}`, prompt: "Order South Indian under 250", subtitle: "Start fresh with hot idli, dosa, and filter coffee." };
+  if (hr < 16) return { title: `Lunchtime in ${city}`, prompt: "Order Biryani under 350", subtitle: "Hearty lunch bowls and biryanis ready for fast delivery." };
+  if (hr < 20) return { title: `Evening in ${city}`, prompt: "Order Street Food under 250", subtitle: "Great time for chaat, pav bhaji, or crispy snacks." };
+  return { title: `Dinner in ${city}`, prompt: "Order North Indian under 400", subtitle: "Warm curries and biryanis delivered hot to your door." };
+}
 
 function FoodImg({ src, alt }) {
   return (
@@ -66,6 +98,12 @@ export default function App() {
   const [menuSafeOnly, setMenuSafeOnly] = useState(true);
 
   // Genie state
+  const [speakReplies, setSpeakReplies] = useState(false);
+  const [weatherTemp, setWeatherTemp] = useState(null);
+  const [groupOrderId, setGroupOrderId] = useState(() => new URLSearchParams(window.location.search).get("group") || "");
+  const [groupData, setGroupData] = useState(null);
+  const [groupFriendName, setGroupFriendName] = useState("Friend");
+  const [groupDishId, setGroupDishId] = useState("D0001");
   const [sessions, setSessions] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem("twiggy_sessions") || '[{"id":"default","title":"Current Order Chat"}]');
@@ -172,6 +210,14 @@ export default function App() {
         const data = JSON.parse(ev.data);
         if (data.type === "order_status") {
           showToast(`Order #${data.order_id} is now ${data.status}`, "success");
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: "assistant",
+              text: `📦 **Live Order Update**: Order #${data.order_id} from **${data.restaurant_name || "Restaurant"}** is now **${data.status.replaceAll("_", " ")}** (ETA ${data.eta_mins} mins).`,
+              tools: [],
+            },
+          ]);
           syncOrders(token);
         }
       } catch {}
@@ -229,6 +275,27 @@ export default function App() {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
+
+  // Fetch live weather for time-of-day/weather suggestions (Bonus)
+  useEffect(() => {
+    const city = user?.city || "Bengaluru";
+    const [lat, lng] = CITY_COORDS[city] || CITY_COORDS.Bengaluru;
+    fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current_weather=true`)
+      .then((r) => r.json())
+      .then((d) => {
+        if (typeof d?.current_weather?.temperature === "number") setWeatherTemp(Math.round(d.current_weather.temperature));
+      })
+      .catch(() => {});
+  }, [user?.city]);
+
+  // Load shared group order if ?group=grp_... is in URL
+  useEffect(() => {
+    if (!groupOrderId) return;
+    fetch(`/api/group-orders/${encodeURIComponent(groupOrderId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d) setGroupData(d); })
+      .catch(() => {});
+  }, [groupOrderId]);
 
   function requireAuth() {
     if (user) return true;
@@ -356,6 +423,18 @@ export default function App() {
             );
           } else if (ev.type === "done") {
             setCart(ev.cart);
+            if (speakReplies && "speechSynthesis" in window) {
+              setMessages((prev) => {
+                const lastText = prev[msgIdx]?.text || "";
+                if (lastText) {
+                  window.speechSynthesis.cancel();
+                  const utt = new SpeechSynthesisUtterance(lastText.replace(/[*`#]/g, ""));
+                  utt.lang = "en-IN";
+                  window.speechSynthesis.speak(utt);
+                }
+                return prev;
+              });
+            }
           }
         }
       }
@@ -458,6 +537,17 @@ export default function App() {
         {/* 1. DISCOVER */}
         {view === "discover" && (
           <section className="view">
+            {(() => {
+              const sug = getTimeAndWeatherSuggestion(user?.city || "Bengaluru", weatherTemp);
+              return (
+                <div className="safety-box" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 16 }}>
+                  <div>
+                    <strong>{sug.title}</strong> — <span>{sug.subtitle}</span>
+                  </div>
+                  <button className="btn btn-soft btn-sm" onClick={() => sendGenieMessage(sug.prompt)}>Try: {sug.prompt}</button>
+                </div>
+              );
+            })()}
             <div className="hero-card">
               <div className="hero-content">
                 <span className="eyebrow">6 Cities · LangGraph + Gemini Flash-Lite · Live MCP Ordering</span>
@@ -734,11 +824,20 @@ export default function App() {
                       Voice
                     </button>
                     <button
+                      className={`btn btn-sm ${speakReplies ? "btn-primary" : "btn-ghost"}`}
+                      onClick={() => setSpeakReplies((s) => !s)}
+                      title="Toggle spoken replies (TTS)"
+                    >
+                      {speakReplies ? "Voice Out: ON" : "Voice Out"}
+                    </button>
+                    <button
                       className="btn btn-soft btn-sm"
                       onClick={async () => {
                         if (!requireAuth()) return;
                         const grp = await apiFetch("/api/group-orders", token, { method: "POST" });
-                        setMessages((prev) => [...prev, { role: "assistant", text: `Group Order created! Share this link: ${window.location.origin}${grp.share_url}`, tools: [] }]);
+                        setGroupOrderId(grp.group_id);
+                        setGroupData(grp);
+                        setMessages((prev) => [...prev, { role: "assistant", text: `Group Order created! Share this link with friends: ${window.location.origin}${grp.share_url}`, tools: [] }]);
                       }}
                     >
                       Group Link
@@ -749,6 +848,11 @@ export default function App() {
                 <div className="chat-messages">
                   {messages.map((m, idx) => (
                     <div key={idx} className={`msg ${m.role}`}>
+                      {m.tools?.length > 0 && (
+                        <div className="muted small" style={{ marginBottom: 4 }}>
+                          {m.tools.map((tc) => humanizeToolCall(tc)).join(" · ")}
+                        </div>
+                      )}
                       <div className="msg-bubble" dangerouslySetInnerHTML={{ __html: formatSafeMarkdown(m.text) }} />
                     </div>
                   ))}
@@ -1095,6 +1199,56 @@ export default function App() {
               );
             })()
           )}
+        </div>
+      )}
+
+      {/* SHARED GROUP ORDER MODAL */}
+      {groupData && (
+        <div className="modal" role="dialog" aria-modal="true">
+          <div className="modal-card card">
+            <div className="panel-head">
+              <h2>Group Order ({groupData.group_id})</h2>
+              <button className="btn btn-ghost btn-xs" onClick={() => { setGroupData(null); setGroupOrderId(""); }}>✕</button>
+            </div>
+            <p className="muted small">City: {groupData.city} · Friends can add items using this shared link.</p>
+            <div style={{ margin: "12px 0", maxHeight: 180, overflowY: "auto" }}>
+              {!groupData.items?.length ? (
+                <div className="empty-state">No items added yet.</div>
+              ) : (
+                groupData.items.map((it, idx) => (
+                  <div key={idx} className="cart-row">
+                    <div><strong>{it.quantity}x {it.dish_name}</strong><div className="muted small">Added by {it.added_by} · {it.restaurant_name}</div></div>
+                    <strong>₹{it.price * it.quantity}</strong>
+                  </div>
+                ))
+              )}
+            </div>
+            <form
+              className="form-stack"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  const res = await fetch(`/api/group-orders/${encodeURIComponent(groupData.group_id)}/add`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ dish_id: groupDishId, quantity: 1, added_by: groupFriendName || "Friend" }),
+                  });
+                  const d = await res.json();
+                  if (!res.ok) throw new Error(d.detail || "Failed to add item");
+                  setGroupData(d);
+                  showToast("Added to group order!", "success");
+                } catch (err) {
+                  showToast(err.message, "error");
+                }
+              }}
+            >
+              <div className="form-row">
+                <label>Your Name <input type="text" value={groupFriendName} onChange={(e) => setGroupFriendName(e.target.value)} required /></label>
+                <label>Dish ID <input type="text" value={groupDishId} onChange={(e) => setGroupDishId(e.target.value.toUpperCase())} placeholder="D0001" required /></label>
+              </div>
+              <button type="submit" className="btn btn-primary">Add Dish to Group Cart</button>
+            </form>
+          </div>
         </div>
       )}
 

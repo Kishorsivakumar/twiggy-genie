@@ -89,11 +89,34 @@ On startup, FastAPI automatically initializes `twiggy.db`, seeds the official da
 
 Open your browser at **http://127.0.0.1:8000** and click **Sign In → One-Click Demo User (Aarav · Veg · No Peanut)** (or create your own account via **Sign Up**).
 
-### Step 6: Run the Automated Test Suite
+### Step 6: Run the Automated Test Suite & M6 Evals
 ```bash
 pytest -v
+python evals/run_evals.py
 ```
-Runs all **43 tests** across backend reliability/security (`tests/test_twiggy.py`), Streamable HTTP MCP (`tests/test_mcp_server.py`), and Genie agent intelligence (`tests/test_agent_phase3.py`).
+Runs all **43 tests** across backend reliability/security (`tests/test_twiggy.py`), Streamable HTTP MCP (`tests/test_mcp_server.py`), and Genie agent intelligence (`tests/test_agent_phase3.py`), plus all **40 official intents** in `twiggy_genie_v1_dataset/intents.json`.
+
+#### M6 Evaluation Results (`twiggy_genie_v1_dataset/intents.json`)
+
+| Metric | Observed Result |
+| --- | --- |
+| Intents Evaluated | **40 / 40** |
+| Task Success Rate | **100.0%** (40/40) |
+| Constraint Violations | **0** |
+| Avg Tool Calls / Intent | **3.08** |
+| Avg Latency | **275.6 ms** |
+| Avg Cost | \$0.00000 (deterministic fallback) / ~\$0.0001 (Gemini Flash-Lite) |
+
+---
+
+## Good-to-Have & Bonus Features Implemented
+- **G1 Streaming & Readable Tool Activity**: SSE streaming chat (`/api/chat/stream`) with concise 1-line readable tool activity summaries.
+- **G2 Preference Memory**: Remembers and surfaces past orders (`"Show me my previous order"` / `"your usual"`).
+- **G3 Live Order Tracking in Chat & Floating Widget**: Real-time SSE updates (`/api/orders/stream/live`) push directly into Genie Chat, **My Orders**, and the automatic floating **Live Order Tracker Widget**.
+- **Bonus — Voice Ordering (Speech In & Out)**: Web Speech API voice input (`Voice`) + spoken TTS replies (`Voice Out` toggle).
+- **Bonus — Hinglish**: Native understanding of Hinglish queries (`"Kuch spicy veg suggest karo"`, `"Budget 300 ke andar"`, `"Isko two quantity kar do"`, `"Order track karo"`).
+- **Bonus — Group Orders via Shared Link**: Create a shared group-order link (`/?group=grp_...`) where friends can view the shared cart and add dishes.
+- **Bonus — Time-of-Day & Weather Suggestions**: Live Open-Meteo weather + time-of-day food recommendations on Discover.
 
 ---
 

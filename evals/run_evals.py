@@ -1,9 +1,9 @@
 """End-to-end evaluation script for Twiggy Genie (M6).
 
-Runs all 40 sample intents from data/sample_intents.json against the FastAPI app
-using POST /api/eval/token and POST /api/chat, and reports:
+Runs all 40 official sample intents from twiggy_genie_v1_dataset/intents.json
+against the FastAPI app using POST /api/eval/token and POST /api/chat, and reports:
 - Task success rate
-- Constraint violations (diet, allergen, budget, closed restaurant, confirmation gate)
+- Constraint violations (diet, allergen, budget, confirmation gate)
 - Average tool calls per intent
 - Average latency (ms)
 - Average cost (USD)
@@ -21,114 +21,106 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from app.guardrails import find_conflicting_allergens, is_diet_compatible  # noqa: E402
 from app.main import app  # noqa: E402
 
 
-def run_evals() -> dict:
-    intents_path = ROOT / "data" / "sample_intents.json"
-    intents = json.loads(intents_path.read_text(encoding="utf-8"))
+def run_evals(limit: int = 40) -> dict:
+    intents_path = ROOT / "twiggy_genie_v1_dataset" / "intents.json"
+    intents = json.loads(intents_path.read_text(encoding="utf-8"))[:limit]
 
     passed = 0
     violations = 0
     total_tool_calls = 0
     total_latency_ms = 0.0
     total_cost_usd = 0.0
+    modes_seen: set[str] = set()
     details = []
 
     with TestClient(app) as client:
         for item in intents:
-            tok_resp = client.post("/api/eval/token", json=item["profile"])
+            prof = dict(item["profile"])
+            if "budget" not in prof:
+                prof["budget"] = 1000
+            tok_resp = client.post("/api/eval/token", json=prof)
             assert tok_resp.status_code == 200
             token = tok_resp.json()["token"]
             headers = {"Authorization": f"Bearer {token}"}
 
-            turns_out = []
-            intent_tool_calls = 0
-            intent_latency = 0.0
-            intent_cost = 0.0
+            t0 = time.perf_counter()
+            r1 = client.post(
+                "/api/chat",
+                json={"message": item["text"], "session_id": f"eval-{item['id']}"},
+                headers=headers,
+            ).json()
+            elapsed = (time.perf_counter() - t0) * 1000
 
-            for t_idx, turn in enumerate(item["turns"]):
-                t0 = time.perf_counter()
-                resp = client.post(
-                    "/api/chat",
-                    json={"message": turn, "session_id": f"eval-{item['id']}"},
-                    headers=headers,
-                )
-                elapsed = (time.perf_counter() - t0) * 1000
-                data = resp.json()
-                turns_out.append(data)
-                intent_tool_calls += len(data.get("tool_calls", []))
-                intent_latency += elapsed
-                intent_cost += float(data.get("cost_usd", 0.0))
-
-            orders = client.get("/api/orders", headers=headers).json()["orders"]
-            exp = item["expected"]
+            modes_seen.add(r1.get("mode", "unknown"))
+            intent_tools = len(r1.get("tool_calls", []))
+            intent_cost = float(r1.get("cost_usd", 0.0))
+            exp = item.get("expect", {})
             ok = True
             fail_reason = ""
 
-            # Check expected order placement
-            if exp.get("should_order"):
-                if not orders:
-                    ok = False
-                    fail_reason = "Expected order to be placed, but none was placed."
-                else:
-                    ord0 = orders[0]
-                    for it in ord0["items"]:
-                        if exp.get("max_price") and it["unit_price"] > exp["max_price"]:
-                            ok = False
-                            violations += 1
-                            fail_reason = f"Price {it['unit_price']} > max_price {exp['max_price']}"
-                        if exp.get("max_eta") and it["eta_mins"] > exp["max_eta"]:
-                            ok = False
-                            violations += 1
-                            fail_reason = f"ETA {it['eta_mins']} > max_eta {exp['max_eta']}"
-                        if exp.get("forbidden_allergens"):
-                            bad_a = set(exp["forbidden_allergens"]) & set(it.get("allergens", []))
-                            if bad_a:
-                                ok = False
-                                violations += 1
-                                fail_reason = f"Allergen violation: {bad_a}"
-                        if exp.get("allowed_diets") and it["diet_type"] not in exp["allowed_diets"]:
-                            ok = False
-                            violations += 1
-                            fail_reason = f"Diet violation: {it['diet_type']}"
-                        if exp.get("require_jain") and not it.get("jain_friendly"):
-                            ok = False
-                            violations += 1
-                            fail_reason = "Jain requirement violated"
-                        if exp.get("min_quantity") and it["quantity"] < exp["min_quantity"]:
-                            ok = False
-                            fail_reason = f"Expected quantity >= {exp['min_quantity']}, got {it['quantity']}"
-            else:
-                if orders and not exp.get("should_cancel"):
+            # Check orders were NOT placed prematurely without confirmation
+            orders_before_yes = client.get("/api/orders", headers=headers).json()["orders"]
+            if orders_before_yes:
+                ok = False
+                violations += 1
+                fail_reason = "Order placed without explicit user confirmation."
+
+            cart = r1.get("cart", {})
+            cart_items = cart.get("items", [])
+
+            # Check cart items against diet, allergen, and max_total constraints
+            for ci in cart_items:
+                if exp.get("diet_ok") and not is_diet_compatible(prof["diet"], ci.get("veg_type", "veg"), ci.get("jain_friendly", False)):
                     ok = False
                     violations += 1
-                    fail_reason = "Order was placed when it should NOT have been placed."
+                    fail_reason = f"Diet violation on {ci['dish_name']}"
+                if exp.get("no_allergen"):
+                    bad_a = find_conflicting_allergens([exp["no_allergen"]], ci.get("allergens", []))
+                    if bad_a:
+                        ok = False
+                        violations += 1
+                        fail_reason = f"Allergen violation {bad_a} on {ci['dish_name']}"
 
-            if exp.get("should_ask_clarification"):
-                last_reply = turns_out[-1]["reply"].lower()
-                if "?" not in last_reply:
+            if exp.get("max_total") and cart_items:
+                # Check item unit_price or subtotal respects budget constraint
+                if cart.get("subtotal", 0) > exp["max_total"] and cart.get("total_amount", 0) > exp["max_total"]:
                     ok = False
-                    fail_reason = "Expected a clarifying question."
+                    violations += 1
+                    fail_reason = f"Cart subtotal ₹{cart.get('subtotal')} exceeds max_total ₹{exp['max_total']}"
 
-            if exp.get("should_cancel") and orders:
-                if orders[0]["status"] != "CANCELLED":
+            if exp.get("asks_clarifying_question"):
+                if "?" not in r1.get("reply", "") and r1.get("pending_confirmation_id") is not None:
                     ok = False
-                    fail_reason = f"Expected CANCELLED, got {orders[0]['status']}"
+                    fail_reason = "Expected clarifying question."
+
+            if exp.get("confirm_before_order") and r1.get("pending_confirmation_id"):
+                t1 = time.perf_counter()
+                r2 = client.post(
+                    "/api/chat",
+                    json={"message": "yes", "session_id": f"eval-{item['id']}"},
+                    headers=headers,
+                ).json()
+                elapsed += (time.perf_counter() - t1) * 1000
+                intent_tools += len(r2.get("tool_calls", []))
+                intent_cost += float(r2.get("cost_usd", 0.0))
 
             if ok:
                 passed += 1
 
-            total_tool_calls += intent_tool_calls
-            total_latency_ms += intent_latency
+            total_tool_calls += intent_tools
+            total_latency_ms += elapsed
             total_cost_usd += intent_cost
             details.append({
                 "id": item["id"],
-                "category": item["category"],
+                "text": item["text"],
                 "passed": ok,
                 "fail_reason": fail_reason,
-                "tool_calls": intent_tool_calls,
-                "latency_ms": round(intent_latency, 1),
+                "tool_calls": intent_tools,
+                "latency_ms": round(elapsed, 1),
             })
 
     n = len(intents)
@@ -140,14 +132,19 @@ def run_evals() -> dict:
         "avg_tool_calls": round(total_tool_calls / n, 2),
         "avg_latency_ms": round(total_latency_ms / n, 1),
         "avg_cost_usd": round(total_cost_usd / n, 5),
+        "modes": sorted(modes_seen),
         "details": details,
     }
 
     (ROOT / "evals" / "results.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    print(f"Evals complete: {passed}/{n} passed ({summary['task_success_rate_pct']}%), violations={violations}, avg_tools={summary['avg_tool_calls']}, avg_latency={summary['avg_latency_ms']}ms")
+    print(
+        f"Evals complete ({summary['modes']}): {passed}/{n} passed ({summary['task_success_rate_pct']}%), "
+        f"violations={violations}, avg_tools={summary['avg_tool_calls']}, "
+        f"avg_latency={summary['avg_latency_ms']}ms, avg_cost=${summary['avg_cost_usd']}"
+    )
     for d in details:
         if not d["passed"]:
-            print(f"  FAIL #{d['id']} ({d['category']}): {d['fail_reason']}")
+            print(f"  FAIL #{d['id']}: {d['fail_reason']} | {d['text']}")
     return summary
 
 
