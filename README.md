@@ -32,6 +32,14 @@ Relying solely on LLM prompts for safety fails against prompt injections, allerg
 - **MCP Server**: Official MCP Python SDK v2 (`MCPServer`, Streamable HTTP at `/mcp`)
 - **Database**: SQLite via SQLAlchemy Async (`aiosqlite`) — ready for PostgreSQL (`asyncpg`) via `DATABASE_URL`
 
+## Authentication Security
+- New passwords require 12–128 characters and use Argon2id. Existing PBKDF2 password hashes are upgraded to Argon2id after a successful login.
+- Access tokens expire after 60 minutes. Production startup requires a unique random `SECRET_KEY` of at least 32 bytes; the development default is rejected when `APP_ENV=production` or `VERCEL_ENV=production`.
+- The application does not yet issue refresh tokens, so users sign in again after the access token expires.
+
+## Delivery Location and ETA
+Users can save the latitude/longitude for their delivery drop-off pin in signup or profile settings. If coordinates are blank, saving the form automatically performs a one-time lookup with OpenStreetMap Nominatim; users can also request a lookup with **Find pin from address**. It does not search while the user types. Restaurant and dish ETAs use Haversine distance from that point. If no pin is supplied or lookup fails, the API uses a reference coordinate for the user's city, which preserves the city-only evaluation-token contract. The entered address is sent to OpenStreetMap for the lookup.
+
 ---
 
 ## How to Run — Complete Step-by-Step Guide
@@ -94,14 +102,14 @@ Open your browser at **http://127.0.0.1:8000** and click **Sign In → One-Click
 pytest -v
 python evals/run_evals.py
 ```
-Runs all **43 tests** across backend reliability/security (`tests/test_twiggy.py`), Streamable HTTP MCP (`tests/test_mcp_server.py`), and Genie agent intelligence (`tests/test_agent_phase3.py`), plus all **40 official intents** in `twiggy_genie_v1_dataset/intents.json`.
+Runs all **46 tests** across backend reliability/security (`tests/test_twiggy.py`), Streamable HTTP MCP (`tests/test_mcp_server.py`), and Genie agent intelligence (`tests/test_agent_phase3.py`), plus all **40 official intents** in `twiggy_genie_v1_dataset/intents.json`.
 
 #### M6 Evaluation Results (`twiggy_genie_v1_dataset/intents.json`)
 
 | Metric | Observed Result |
 | --- | --- |
 | Intents Evaluated | **40 / 40** |
-| Task Success Rate | **100.0%** (40/40) |
+| Task Success Rate | **100.0%** (40/40) with the stricter outcome checks in `evals/run_evals.py` |
 | Constraint Violations | **0** |
 | Avg Tool Calls / Intent | **3.08** |
 | Avg Latency | **275.6 ms** |
@@ -154,6 +162,6 @@ Returns `{"token": "<jwt-bearer-token>", "user_id": ..., "profile": {...}}`.
 ```
 
 ### Exposed MCP Tools
-`search_restaurants`, `get_menu`, `search_dishes`, `add_to_cart`, `view_cart`, `clear_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`.
+`search_restaurants`, `get_menu`, `search_dishes`, `add_to_cart`, `update_cart_quantity`, `view_cart`, `clear_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`. Quantity edits set an absolute item quantity; swaps replace only the selected item and preserve the rest of the cart. `/api/chat/stream` forwards provider token chunks and MCP tool events while the turn is executing.
 
 See [MCP_INTEGRATION.md](file:///c:/Users/DELL/Downloads/AI-Open/MCP_INTEGRATION.md), [API_DOCS.md](file:///c:/Users/DELL/Downloads/AI-Open/API_DOCS.md), and [SCHEMA_DOCS.md](file:///c:/Users/DELL/Downloads/AI-Open/SCHEMA_DOCS.md) for full details.

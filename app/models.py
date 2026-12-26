@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Optional
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -18,6 +19,8 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(120), default="Twiggy User")
     address: Mapped[str] = mapped_column(String(300), default="12, MG Road")
     city: Mapped[str] = mapped_column(String(80), default="Bengaluru")
+    latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    longitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     diet: Mapped[str] = mapped_column(String(32), default="veg")  # veg | jain | eggetarian | nonveg
     allergens: Mapped[list] = mapped_column(JSON, default=list)
     budget: Mapped[int] = mapped_column(Integer, default=500)

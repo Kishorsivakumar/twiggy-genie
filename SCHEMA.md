@@ -7,8 +7,9 @@ Engine: SQLite via `sqlalchemy.ext.asyncio` (`aiosqlite`) with `PRAGMA foreign_k
 ### `users`
 - `id` (`INTEGER`, PK)
 - `email` (`VARCHAR(255)`, unique, indexed)
-- `password_hash` (`VARCHAR(255)`) — PBKDF2-HMAC-SHA256 (`salt$hex`)
+- `password_hash` (`VARCHAR(255)`) — Argon2id for new passwords; legacy PBKDF2-HMAC-SHA256 (`salt$hex`) hashes are upgraded on successful login
 - `name` (`VARCHAR(120)`), `address` (`VARCHAR(300)`), `city` (`VARCHAR(80)`)
+- `latitude` / `longitude` (`FLOAT`, nullable) — optional delivery drop-off pin; when absent ETA uses the profile city's reference coordinate
 - `diet` (`VARCHAR(32)`) — `veg` | `jain` | `eggetarian` | `nonveg`
 - `allergens` (`JSON`) — normalized list of allergen strings
 - `budget` (`INTEGER`, default `500`)

@@ -1,3 +1,4 @@
+import { restaurantImg } from "./api.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   apiFetch,
@@ -74,6 +75,7 @@ export default function App() {
   const [awaitingExtraConfirm, setAwaitingExtraConfirm] = useState(false);
 
   const [view, setView] = useState("discover");
+  const [showSuggestion, setShowSuggestion] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authTab, setAuthTab] = useState("login");
@@ -85,6 +87,7 @@ export default function App() {
   const [discoverRests, setDiscoverRests] = useState([]);
   const [discoverDishes, setDiscoverDishes] = useState([]);
   const [heroInput, setHeroInput] = useState("");
+  const [headerSearch, setHeaderSearch] = useState("");
 
   const [restSearch, setRestSearch] = useState("");
   const [restCity, setRestCity] = useState("");
@@ -113,7 +116,7 @@ export default function App() {
       return [{ id: "default", title: "Current Order Chat" }];
     }
   });
-  const [activeSessionId, setActiveSessionId] = useState("default");
+  const [activeSessionId, setActiveSessionId] = useState(() => sessions.find((s) => s.id === "default")?.id || sessions[0]?.id || "default");
   const [genieTab, setGenieTab] = useState("chat");
   const [chatInput, setChatInput] = useState("");
   const [messages, setMessages] = useState([
@@ -136,17 +139,49 @@ export default function App() {
   const [loginEmail, setLoginEmail] = useState("demo@twiggy.in");
   const [loginPassword, setLoginPassword] = useState("demo1234");
   const [signupForm, setSignupForm] = useState({
-    name: "", email: "", password: "", city: "Bengaluru", diet: "veg", allergens: "", budget: 500, address: "12, MG Road",
+    name: "", email: "", password: "", city: "Bengaluru", diet: "veg", allergens: "", budget: 500, address: "12, MG Road", latitude: "", longitude: "",
   });
   const [profileForm, setProfileForm] = useState({
-    name: "", email: "", city: "Bengaluru", diet: "veg", allergens: "", budget: 500, address: "",
+    name: "", email: "", city: "Bengaluru", diet: "veg", allergens: "", budget: 500, address: "", latitude: "", longitude: "",
   });
+  const [geocodingTarget, setGeocodingTarget] = useState("");
 
   const showToast = useCallback((msg, kind = "info") => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, msg, kind }]);
     setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3600);
   }, []);
+
+  async function findDropoffCoordinates(formName) {
+    const isProfile = formName === "profile";
+    const form = isProfile ? profileForm : signupForm;
+    const setForm = isProfile ? setProfileForm : setSignupForm;
+    const address = form.address.trim();
+    if (!address) {
+      showToast("Enter your delivery address first.", "error");
+      return;
+    }
+    setGeocodingTarget(formName);
+    try {
+      const query = `${address}, India`;
+      const params = new URLSearchParams({ q: query, format: "jsonv2", limit: "1", countrycodes: "in" });
+      const response = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, {
+        headers: { Accept: "application/json" },
+      });
+      if (!response.ok) throw new Error("Address lookup is temporarily unavailable.");
+      const results = await response.json();
+      if (!results.length) throw new Error("Could not find that address. Add the area, city, or PIN code and try again.");
+      const coordinates = { latitude: results[0].lat, longitude: results[0].lon };
+      setForm((current) => ({ ...current, ...coordinates }));
+      showToast("Drop-off coordinates found. Check the pin, then save preferences.", "success");
+      return coordinates;
+    } catch (err) {
+      showToast(err.message || "Could not look up this address.", "error");
+      return null;
+    } finally {
+      setGeocodingTarget("");
+    }
+  }
 
   const syncOrders = useCallback(async (tok = token) => {
     if (!tok) {
@@ -186,6 +221,8 @@ export default function App() {
         allergens: (me.user.allergens || []).join(", "),
         budget: me.user.budget,
         address: me.user.address,
+        latitude: me.user.latitude ?? "",
+        longitude: me.user.longitude ?? "",
       });
       await syncOrders(tok);
     } catch {
@@ -416,7 +453,8 @@ export default function App() {
     }
   }
 
-  async function sendGenieMessage(text, { autoSpeak = false } = {}) {
+  async function deleteSession(s) { if (!requireAuth() || !window.confirm(`Delete "${s.title}"? This cannot be undone.`)) return; try { await apiFetch(`/api/chat/reset?session_id=${encodeURIComponent(s.id)}`, token, { method: "POST" }); const next = sessions.filter((item) => item.id !== s.id); const remaining = next.length ? next : [{ id: "default", title: "Current Order Chat" }]; localStorage.setItem("twiggy_sessions", JSON.stringify(remaining)); setSessions(remaining); if (activeSessionId === s.id) { setActiveSessionId(remaining[0].id); setMessages([{ role: "assistant", text: "Conversation deleted. What would you like to order?", tools: [] }]); } } catch (err) { showToast(err.message, "error"); } }
+    async function sendGenieMessage(text, { autoSpeak = false } = {}) {
     if (!requireAuth()) return;
     if (view !== "genie") setView("genie");
     const msgIdx = messages.length + 1;
@@ -492,49 +530,48 @@ export default function App() {
 
       {/* NAVBAR */}
       <header className="navbar" role="banner">
-        <div className="nav-inner">
+        <div className="market-nav">
+          <div className="market-nav-top">
           <a href="#discover" className="brand" onClick={(e) => { e.preventDefault(); setView("discover"); }}>
-            <span className="brand-mark" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-            </span>
-            <span className="brand-text">
-              <strong>Twiggy</strong>
-              <small>Genie</small>
-            </span>
+            <span className="brand-symbol" aria-hidden="true">✦</span><span className="brand-word"><strong>Twiggy</strong><small>GENIE</small></span>
           </a>
 
-          <nav className="nav-links" aria-label="Main navigation">
+          <nav className="service-tabs" aria-label="Twiggy services">
             {[
-              ["discover", "Discover"],
-              ["restaurants", "Restaurants"],
-              ["genie", "Genie AI"],
-              ["orders", "My Orders"],
-              ["profile", "My Profile"],
-            ].map(([id, label]) => (
+              ["discover", "🍽️", "Food"],
+              ["restaurants", "◉", "Restaurants"],
+              ["quick", "⚡", "Quick delivery"],
+              ["genie", "✨", "Ask Genie"],
+              ["orders", "🧾", "My orders"],
+            ].map(([id, icon, label]) => (
               <button
                 key={id}
-                className={`nav-link ${view === id ? "active" : ""}`}
-                onClick={() => setView(id)}
+                className={`service-tab ${view === id ? "active" : ""}`}
+                onClick={() => id === "quick" ? sendGenieMessage("Find food that arrives within 30 minutes") : setView(id)}
               >
-                {label}
+                <span className="service-icon">{icon}</span><span>{label}</span>
               </button>
             ))}
           </nav>
+          <button className="delivery-location" onClick={() => user ? setView("profile") : setAuthModalOpen(true)}>
+            <span aria-hidden="true">⌖</span><small>Deliver to</small><strong>{user?.address || "Set your address"}, {user?.city || ""}</strong><span className="location-chevron">›</span>
+          </button>
+          </div>
 
-          <div className="nav-actions">
-            <button className="btn btn-ghost btn-sm" onClick={openOrCreateGroupOrder} title="Start or open a shared group order">
-              Group Order
+          <div className="market-nav-bottom">
+            <form className="header-search" onSubmit={(e) => { e.preventDefault(); const q = headerSearch.trim(); if (!q) return; setRestSearch(q); setView("restaurants"); }}>
+              <span aria-hidden="true">⌕</span>
+              <input value={headerSearch} onChange={(e) => setHeaderSearch(e.target.value)} placeholder="Search restaurants, dishes and more" aria-label="Search restaurants and dishes" />
+              <button type="submit">Search</button>
+            </form>
+            <button className="header-group" onClick={openOrCreateGroupOrder}>Group order</button>
+            <button className="header-account" onClick={() => (user ? setView("profile") : setAuthModalOpen(true))}>
+              <span aria-hidden="true">♙</span>{user ? user.name.split(" ")[0] : "Login"}<span className="account-chevron">⌄</span>
             </button>
             <button className="btn btn-soft" onClick={() => setView("cart")} aria-label="Open Cart">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
               <span>Cart</span>
               <span className="count-badge">{cartCount}</span>
-            </button>
-            <button
-              className="btn btn-primary"
-              onClick={() => (user ? setView("profile") : setAuthModalOpen(true))}
-            >
-              {user ? `${user.name.split(" ")[0]} (${user.diet})` : "Sign In"}
             </button>
           </div>
 
@@ -574,22 +611,12 @@ export default function App() {
         {/* 1. DISCOVER */}
         {view === "discover" && (
           <section className="view">
-            {(() => {
-              const sug = getTimeAndWeatherSuggestion(user?.city || "Bengaluru", weatherTemp);
-              return (
-                <div className="safety-box" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 16 }}>
-                  <div>
-                    <strong>{sug.title}</strong> — <span>{sug.subtitle}</span>
-                  </div>
-                  <button className="btn btn-soft btn-sm" onClick={() => sendGenieMessage(sug.prompt)}>Try: {sug.prompt}</button>
-                </div>
-              );
-            })()}
-            <div className="hero-card">
+          {showSuggestion && (() => { const sug = getTimeAndWeatherSuggestion(user?.city || "Bengaluru", weatherTemp); return <aside className="suggestion-popup" role="status"><button type="button" className="suggestion-close" aria-label="Dismiss suggestion" onClick={() => setShowSuggestion(false)}>×</button><strong>{sug.title}</strong><p>{sug.subtitle}</p><button type="button" className="btn btn-soft btn-sm" onClick={() => { setShowSuggestion(false); sendGenieMessage(sug.prompt); }}>Try: {sug.prompt}</button></aside>; })()}
+            <div className="hero-card marketplace-hero">
               <div className="hero-content">
-                <span className="eyebrow">6 Cities · LangGraph + Gemini Flash-Lite · Live MCP Ordering</span>
-                <h1>Craving something specific? Ask Twiggy Genie.</h1>
-                <p>Order naturally in English or Hinglish. Every dish is verified against your diet, allergens, and budget before you confirm.</p>
+                <span className="hero-location">⌖ <span>Delivering around</span> {user?.city || "your city"}</span>
+                <h1>Good food. Great local finds.</h1>
+                <p>Discover restaurants and dishes, or tell Genie what you’re craving. Your saved diet and allergen preferences are checked along the way.</p>
                 <form
                   className="hero-search"
                   onSubmit={(e) => {
@@ -604,7 +631,7 @@ export default function App() {
                     type="text"
                     value={heroInput}
                     onChange={(e) => setHeroInput(e.target.value)}
-                    placeholder="Try: Order something spicy under ₹300 that arrives in 30 minutes..."
+                    placeholder="Search dishes or ask Genie: something spicy under ₹300..."
                   />
                   <button type="submit" className="btn btn-primary">Ask Genie</button>
                 </form>
@@ -623,8 +650,7 @@ export default function App() {
                 <FoodImg src="https://images.unsplash.com/photo-1585937421612-70a008356fbe?auto=format&fit=crop&w=700&q=80" alt="Indian thali and freshly cooked dishes" />
               </div>
             </div>
-
-            <div className="section-header">
+                      <div className="section-header">
               <h2>Explore by Cuisine</h2>
               <button className="btn btn-ghost btn-sm" onClick={() => setView("restaurants")}>View all restaurants</button>
             </div>
@@ -637,6 +663,28 @@ export default function App() {
                 >
                   <FoodImg src={cuisineImg(c)} alt={c} />
                   <span>{c}</span>
+                </button>
+              ))}
+            </div>
+
+            
+            <div className="marketplace-promo-head">
+              <div>
+                <span className="eyebrow">Curated for you</span>
+                <h2>Good food, your way</h2>
+              </div>
+              <span className="muted small">Suggestions follow your saved diet and allergen preferences.</span>
+            </div>
+            <div className="marketplace-promos">
+              {[
+                { mark: "₹", title: "Everyday favourites", text: "Find a satisfying meal under ₹300.", prompt: "Find safe food under ₹300", tone: "promo-coral" },
+                { mark: "✳", title: "Jain-friendly picks", text: "Browse dishes that match Jain preferences.", prompt: "Find Jain-friendly dishes", tone: "promo-sage" },
+                { mark: "◷", title: "Short on time?", text: "Ask Genie for meals under 30 minutes.", prompt: "Find food that arrives within 30 minutes", tone: "promo-gold" },
+              ].map((offer) => (
+                <button className={`marketplace-promo ${offer.tone}`} key={offer.title} onClick={() => sendGenieMessage(offer.prompt)}>
+                  <span className="promo-mark" aria-hidden="true">{offer.mark}</span>
+                  <span className="promo-copy"><strong>{offer.title}</strong><small>{offer.text}</small></span>
+                  <span className="promo-arrow" aria-hidden="true">↗</span>
                 </button>
               ))}
             </div>
@@ -657,10 +705,10 @@ export default function App() {
             {!token ? (
               <div className="empty-state">Sign in (or click Sign In → One-Click Demo User) to browse live restaurants tailored to your diet and city.</div>
             ) : (
-              <div className="card-grid">
+              <div className="card-grid discover-rest-grid">
                 {discoverRests.map((r) => (
                   <article key={r.id} className="rest-card">
-                    <FoodImg src={cuisineImg(r.cuisine)} alt={r.name} />
+                    <FoodImg src={restaurantImg(r.cuisine, r.id)} alt={r.name} />
                     <div className="card-body">
                       <div className="card-meta"><strong>{r.name}</strong><span className="rating-pill">★ {r.rating}</span></div>
                       <div className="card-meta">
@@ -701,7 +749,7 @@ export default function App() {
 
         {/* 2. RESTAURANTS */}
         {view === "restaurants" && (
-          <section className="view">
+          <section className="view restaurants-view">
             <div className="page-head">
               <div>
                 <h1>Restaurants</h1>
@@ -732,7 +780,7 @@ export default function App() {
               <div className="card-grid">
                 {restaurants.map((r) => (
                   <article key={r.id} className="rest-card">
-                    <FoodImg src={cuisineImg(r.cuisine)} alt={r.name} />
+                    <FoodImg src={restaurantImg(r.cuisine, r.id)} alt={r.cuisine + " food"} />
                     <div className="card-body">
                       <div className="card-meta"><strong>{r.name}</strong><span className="rating-pill">★ {r.rating}</span></div>
                       <div className="card-meta">
@@ -820,24 +868,9 @@ export default function App() {
                   </button>
                 </div>
                 <div className="session-list">
-                  {sessions.map((s) => (
-                    <button key={s.id} className={`session-item ${s.id === activeSessionId ? "active" : ""}`} onClick={() => setActiveSessionId(s.id)}>{s.title}</button>
-                  ))}
-                </div>
+                  {sessions.map((s) => <div key={s.id} className="session-entry"><button type="button" className={`session-item ${s.id === activeSessionId ? "active" : ""}`} onClick={() => setActiveSessionId(s.id)}>{s.title}</button><button type="button" className="session-delete" aria-label={`Delete ${s.title}`} title={`Delete ${s.title}`} onClick={() => deleteSession(s)}>&times;</button></div>)}
+                                  </div>
                 <div className="divider" />
-                <h3>Starter Prompts</h3>
-                <div className="starter-list">
-                  {[
-                    "Order something spicy under ₹300.",
-                    "Find Jain-friendly food without peanuts.",
-                    "Make it two.",
-                    "Swap the paneer for something less spicy.",
-                    "Show me my previous order.",
-                    "Kuch spicy veg suggest karo.",
-                  ].map((p) => (
-                    <button key={p} className="starter-btn" onClick={() => sendGenieMessage(p)}>{p}</button>
-                  ))}
-                </div>
               </aside>
 
               <section className={`genie-center card ${genieTab === "chat" ? "active-panel" : ""}`}>
@@ -870,11 +903,12 @@ export default function App() {
                   <div ref={chatEndRef} />
                 </div>
 
-                <div className="quick-replies">
+                {!chatInput && <div className="starter-list" aria-label="Starter prompts"><span className="starter-label">Try:</span>{[["Spicy under ₹300", "Order something spicy under ₹300."], ["Jain, no peanuts", "Find Jain-friendly food without peanuts."], ["Make it two", "Make it two."], ["Less spicy paneer", "Swap the paneer for something less spicy."], ["Previous order", "Show me my previous order."], ["Spicy veg", "Kuch spicy veg suggest karo."]].map(([label, prompt]) => <button type="button" key={label} className="starter-btn" title={prompt} onClick={() => sendGenieMessage(prompt)}>{label}</button>)}</div>}
+                                {(activeOrder || messages.some((m) => m.tools?.some((t) => t.result && ["preview_order", "place_order"].includes(t.tool) && !t.result?.error))) && (<div className="quick-replies">
                   {[["yes", "Yes, confirm"], ["no, cancel", "No, cancel"], ["Make it two.", "Make it two"], ["Track my order.", "Track order"]].map(([p, label]) => (
                     <button key={label} className="chip" onClick={() => sendGenieMessage(p)}>{label}</button>
                   ))}
-                </div>
+                </div>)}
 
                 <form
                   className="chat-input-bar"
@@ -918,7 +952,7 @@ export default function App() {
                 </form>
               </section>
 
-              <aside className={`genie-right card ${genieTab === "cart" ? "active-panel" : ""}`}>
+{!!cart?.items?.length && (              <aside className={`genie-right card ${genieTab === "cart" ? "active-panel" : ""}`}>
                 <div className="panel-head">
                   <h2>Live Cart</h2>
                   <button className="btn btn-ghost btn-xs" onClick={clearCart}>Clear</button>
@@ -957,7 +991,7 @@ export default function App() {
                   <button className="btn btn-soft" disabled={!cart?.items?.length} onClick={async () => { await triggerPreview(); setView("cart"); }}>Preview Order</button>
                   <button className="btn btn-primary" disabled={!cart?.items?.length} onClick={() => setView("cart")}>Checkout</button>
                 </div>
-              </aside>
+              </aside>)}
             </div>
           </section>
         )}
@@ -1031,9 +1065,9 @@ export default function App() {
 
         {/* 6. MY ORDERS */}
         {view === "orders" && (
-          <section className="view">
+          <section className="view orders-view">
             <div className="page-head">
-              <div><h1>My Orders</h1><p className="muted">Real-time order lifecycle pushed via Server-Sent Events (SSE).</p></div>
+              <div><span className="orders-eyebrow">YOUR ORDER JOURNAL</span><h1>My Orders</h1><p>Follow every meal from kitchen to doorstep.</p></div>
               <span className={`status-pill ${sseLive ? "live" : ""}`}>{sseLive ? "SSE Live" : "SSE Disconnected"}</span>
             </div>
             <div className="orders-list">
@@ -1095,6 +1129,11 @@ export default function App() {
                   e.preventDefault();
                   if (!requireAuth()) return;
                   try {
+                    const addressChanged = profileForm.address !== user?.address || profileForm.city !== user?.city;
+                    const needsLookup = addressChanged || profileForm.latitude === "" || profileForm.longitude === "";
+                    const coordinates = needsLookup ? await findDropoffCoordinates("profile") : null;
+                    const latitude = coordinates?.latitude ?? (addressChanged ? null : profileForm.latitude);
+                    const longitude = coordinates?.longitude ?? (addressChanged ? null : profileForm.longitude);
                     const data = await apiFetch("/api/auth/profile", token, {
                       method: "PUT",
                       body: JSON.stringify({
@@ -1104,6 +1143,8 @@ export default function App() {
                         allergens: profileForm.allergens.split(",").map((s) => s.trim()).filter(Boolean),
                         budget: Number(profileForm.budget),
                         address: profileForm.address,
+                        latitude: latitude === "" || latitude === null ? null : Number(latitude),
+                        longitude: longitude === "" || longitude === null ? null : Number(longitude),
                       }),
                     });
                     setUser(data.user);
@@ -1118,7 +1159,7 @@ export default function App() {
                 <label>Email <input type="email" value={profileForm.email} disabled /></label>
                 <div className="form-row">
                   <label>City
-                    <select value={profileForm.city} onChange={(e) => setProfileForm({ ...profileForm, city: e.target.value })}>
+                    <select value={profileForm.city} onChange={(e) => setProfileForm({ ...profileForm, city: e.target.value, latitude: "", longitude: "" })}>
                       {["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"].map((c) => <option key={c}>{c}</option>)}
                     </select>
                   </label>
@@ -1134,6 +1175,15 @@ export default function App() {
                 <label>Allergens <input type="text" value={profileForm.allergens} onChange={(e) => setProfileForm({ ...profileForm, allergens: e.target.value })} /></label>
                 <label>Default Budget (₹) <input type="number" min="50" step="50" value={profileForm.budget} onChange={(e) => setProfileForm({ ...profileForm, budget: e.target.value })} required /></label>
                 <label>Delivery Address <input type="text" value={profileForm.address} onChange={(e) => setProfileForm({ ...profileForm, address: e.target.value })} required /></label>
+                <p className="muted">Look up your address to fill the drop-off pin automatically, or leave coordinates blank to estimate from the city center.</p>
+                <button type="button" className="btn btn-ghost" disabled={geocodingTarget === "profile"} onClick={() => findDropoffCoordinates("profile")}>
+                  {geocodingTarget === "profile" ? "Finding address…" : "Find pin from address"}
+                </button>
+                <small className="muted">Address lookup uses OpenStreetMap. Enter a full address for the best result.</small>
+                <div className="form-row">
+                  <label>Drop-off latitude <input type="number" min="-90" max="90" step="any" value={profileForm.latitude ?? ""} onChange={(e) => setProfileForm({ ...profileForm, latitude: e.target.value })} /></label>
+                  <label>Drop-off longitude <input type="number" min="-180" max="180" step="any" value={profileForm.longitude ?? ""} onChange={(e) => setProfileForm({ ...profileForm, longitude: e.target.value })} /></label>
+                </div>
                 <button type="submit" className="btn btn-primary">Save Preferences</button>
               </form>
               <div className="card">
@@ -1201,7 +1251,8 @@ export default function App() {
                       {!isActive && <button className="btn btn-ghost btn-xs" onClick={() => setWidgetDismissedId(activeOrder.order_id)}>✕</button>}
                     </div>
                   </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+                  <div className="lw-current"><span>ORDER STATUS</span><strong>{idx >= 0 ? stages[idx].label : activeOrder.status}</strong></div>
+                  <div className="lw-order-summary">
                     <strong>Order #{activeOrder.order_id} · {activeOrder.restaurant_name}</strong>
                     <span className="muted small">ETA {activeOrder.eta_mins}m</span>
                   </div>
@@ -1382,12 +1433,17 @@ export default function App() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   try {
+                    const coordinates = signupForm.latitude === "" || signupForm.longitude === ""
+                      ? await findDropoffCoordinates("signup")
+                      : null;
                     const d = await apiFetch("/api/auth/signup", "", {
                       method: "POST",
                       body: JSON.stringify({
                         ...signupForm,
                         budget: Number(signupForm.budget),
                         allergens: signupForm.allergens.split(",").map((s) => s.trim()).filter(Boolean),
+                        latitude: (coordinates?.latitude ?? signupForm.latitude) === "" ? null : Number(coordinates?.latitude ?? signupForm.latitude),
+                        longitude: (coordinates?.longitude ?? signupForm.longitude) === "" ? null : Number(coordinates?.longitude ?? signupForm.longitude),
                       }),
                     });
                     await handleAuthSuccess(d, "Account created and signed in!");
@@ -1398,10 +1454,10 @@ export default function App() {
               >
                 <label>Full Name <input type="text" value={signupForm.name} onChange={(e) => setSignupForm({ ...signupForm, name: e.target.value })} required /></label>
                 <label>Email <input type="email" value={signupForm.email} onChange={(e) => setSignupForm({ ...signupForm, email: e.target.value })} required /></label>
-                <label>Password <input type="password" minLength={4} value={signupForm.password} onChange={(e) => setSignupForm({ ...signupForm, password: e.target.value })} required /></label>
+                <label>Password <input type="password" minLength={12} maxLength={128} value={signupForm.password} onChange={(e) => setSignupForm({ ...signupForm, password: e.target.value })} required /></label>
                 <div className="form-row">
                   <label>City
-                    <select value={signupForm.city} onChange={(e) => setSignupForm({ ...signupForm, city: e.target.value })}>
+                    <select value={signupForm.city} onChange={(e) => setSignupForm({ ...signupForm, city: e.target.value, latitude: "", longitude: "" })}>
                       {["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"].map((c) => <option key={c}>{c}</option>)}
                     </select>
                   </label>
@@ -1417,6 +1473,15 @@ export default function App() {
                 <label>Allergens <input type="text" value={signupForm.allergens} onChange={(e) => setSignupForm({ ...signupForm, allergens: e.target.value })} /></label>
                 <label>Budget (₹) <input type="number" min="50" value={signupForm.budget} onChange={(e) => setSignupForm({ ...signupForm, budget: e.target.value })} /></label>
                 <label>Address <input type="text" value={signupForm.address} onChange={(e) => setSignupForm({ ...signupForm, address: e.target.value })} required /></label>
+                <p className="muted">Look up your address to fill the drop-off pin automatically, or leave coordinates blank to estimate from the city center.</p>
+                <button type="button" className="btn btn-ghost" disabled={geocodingTarget === "signup"} onClick={() => findDropoffCoordinates("signup")}>
+                  {geocodingTarget === "signup" ? "Finding address…" : "Find pin from address"}
+                </button>
+                <small className="muted">Address lookup uses OpenStreetMap. Enter a full address for the best result.</small>
+                <div className="form-row">
+                  <label>Drop-off latitude <input type="number" min="-90" max="90" step="any" value={signupForm.latitude ?? ""} onChange={(e) => setSignupForm({ ...signupForm, latitude: e.target.value })} /></label>
+                  <label>Drop-off longitude <input type="number" min="-180" max="180" step="any" value={signupForm.longitude ?? ""} onChange={(e) => setSignupForm({ ...signupForm, longitude: e.target.value })} /></label>
+                </div>
                 <button type="submit" className="btn btn-primary">Create Account</button>
               </form>
             )}

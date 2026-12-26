@@ -1,6 +1,6 @@
 """Twiggy Genie MCP Server (Streamable HTTP at /mcp, per-user bearer auth).
 
-Exposes the 8 required MCP tools (+ search_dishes & clear_cart helpers) with typed input & output schemas:
+Exposes the 8 required MCP tools plus typed search, cart, and quantity-update helpers:
 - search_restaurants
 - get_menu
 - add_to_cart
@@ -292,6 +292,18 @@ async def add_to_cart(dish_id: str, quantity: int = 1) -> CartOut:
         try:
             user = await _get_authenticated_user(db)
             data = await commerce.add_to_cart(db, user, dish_id=dish_id, quantity=quantity)
+            return CartOut(**data)
+        except GuardrailViolation as exc:
+            return CartOut(**_err_dict(exc))
+
+
+@mcp_server.tool()
+async def update_cart_quantity(dish_id: str, quantity: int) -> CartOut:
+    """Set a cart item's total quantity to an absolute value (0 removes it)."""
+    async with AsyncSessionLocal() as db:
+        try:
+            user = await _get_authenticated_user(db)
+            data = await commerce.update_cart_quantity(db, user, dish_id=dish_id, quantity=quantity)
             return CartOut(**data)
         except GuardrailViolation as exc:
             return CartOut(**_err_dict(exc))

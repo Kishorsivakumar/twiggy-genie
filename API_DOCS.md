@@ -2,15 +2,17 @@
 
 All authenticated endpoints require `Authorization: Bearer <token>`.
 
+Signup passwords must be 12–128 characters. Passwords are stored with Argon2id. Existing PBKDF2 hashes are verified and upgraded after a successful login. Access JWTs expire after 60 minutes; production startup requires a unique `SECRET_KEY` of at least 32 bytes.
+
 ## Authentication & Profile
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/auth/signup` | Create user with `email`, `password`, `name`, `address`, `city`, `diet` (`veg` \| `jain` \| `eggetarian` \| `nonveg`), `allergens`, `budget`. Returns `{token, user}`. |
+| `POST` | `/api/auth/signup` | Create user with `email`, `password`, `name`, `address`, `city`, optional paired `latitude`/`longitude`, `diet` (`veg` \| `jain` \| `eggetarian` \| `nonveg`), `allergens`, and `budget`. Returns `{token, user}`. |
 | `POST` | `/api/auth/login` | Authenticate with `email` and `password`. Returns `{token, user}`. |
 | `GET` | `/api/auth/me` | Return authenticated user's profile. |
-| `PUT` | `/api/auth/profile` | Update `name`, `address`, `city`, `diet`, `allergens`, or `budget`. |
-| `POST` | `/api/eval/token` | Automated-test contract: creates an isolated user with `{diet, allergens, city, budget}` and returns `{token, user_id, profile}`. |
+| `PUT` | `/api/auth/profile` | Update `name`, `address`, `city`, optional paired `latitude`/`longitude`, `diet`, `allergens`, or `budget`. |
+| `POST` | `/api/eval/token` | Automated-test contract: creates an isolated user with `{diet, allergens, city, budget}` and optional paired `latitude`/`longitude`; returns `{token, user_id, profile}`. |
 
 ## Commerce API
 
@@ -29,6 +31,8 @@ All authenticated endpoints require `Authorization: Bearer <token>`.
 | `GET` | `/api/orders/{order_id}` | Track a specific order belonging to the authenticated user. |
 | `POST` | `/api/orders/{order_id}/cancel` | Cancel an order in `PLACED`, `ACCEPTED`, or `PREPARING` state. |
 | `GET` | `/api/orders/stream/live?token=...` | SSE stream pushing live status transitions for the authenticated user's orders. |
+
+ETA is preparation time plus travel time derived from Haversine distance between the restaurant and the user's saved delivery coordinates. If the profile has no coordinates (including the required city-only eval token request), the API uses that user's city reference coordinate. Coordinates must be supplied as a latitude/longitude pair; changing a city or address without new coordinates clears the old pin and returns ETA to the city-center estimate.
 
 ## Error Response Format
 

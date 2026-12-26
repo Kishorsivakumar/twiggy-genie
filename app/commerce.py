@@ -43,9 +43,20 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
 
 
 def compute_distance_km(restaurant: Restaurant, user: Optional[User] = None) -> float:
-    city_key = (restaurant.city or (user.city if user else "Bengaluru")).strip()
-    c_lat, c_lng = CITY_CENTERS.get(city_key, (12.9716, 77.5946))
-    return haversine_km(restaurant.lat, restaurant.lng, c_lat, c_lng)
+    if user and user.latitude is not None and user.longitude is not None:
+        destination = (user.latitude, user.longitude)
+    else:
+        city_key = (user.city if user else restaurant.city or "Bengaluru").strip()
+        destination = next(
+            (coords for city, coords in CITY_CENTERS.items() if city.casefold() == city_key.casefold()),
+            None,
+        )
+        if destination is None:
+            destination = next(
+                (coords for city, coords in CITY_CENTERS.items() if city.casefold() == restaurant.city.casefold()),
+                CITY_CENTERS["Bengaluru"],
+            )
+    return haversine_km(restaurant.lat, restaurant.lng, destination[0], destination[1])
 
 
 def compute_travel_mins(distance_km: float) -> int:
@@ -381,7 +392,9 @@ async def add_to_cart(
 ) -> dict:
     if quantity > 20:
         raise GuardrailViolation("INVALID_QUANTITY", "Quantity per item cannot exceed 20.")
-    if quantity <= 0:
+    if quantity < 0:
+        raise GuardrailViolation("INVALID_QUANTITY", "Quantity cannot be negative. Use quantity=0 to remove an item.")
+    if quantity == 0:
         await db.execute(delete(CartItem).where(CartItem.user_id == user.id, CartItem.dish_id == dish_id))
         await _invalidate_pending_confirmations(db, user.id)
         await db.commit()
@@ -452,7 +465,9 @@ async def add_to_cart(
 async def update_cart_quantity(db: AsyncSession, user: User, *, dish_id: str, quantity: int) -> dict:
     if quantity > 20:
         raise GuardrailViolation("INVALID_QUANTITY", "Quantity per item cannot exceed 20.")
-    if quantity <= 0:
+    if quantity < 0:
+        raise GuardrailViolation("INVALID_QUANTITY", "Quantity cannot be negative. Use quantity=0 to remove an item.")
+    if quantity == 0:
         await db.execute(delete(CartItem).where(CartItem.user_id == user.id, CartItem.dish_id == dish_id))
         await _invalidate_pending_confirmations(db, user.id)
         await db.commit()
@@ -603,6 +618,19 @@ async def place_order(
     ).scalar_one()
     if not restaurant.is_open:
         raise GuardrailViolation("RESTAURANT_CLOSED", f"{restaurant.name} is closed.")
+
+    for item in cart["items"]:
+        dish = (await db.execute(select(Dish).where(Dish.id == item["dish_id"]))).scalar_one()
+        validate_dish_for_user(
+            user_diet=user.diet,
+            user_allergens=user.allergens or [],
+            dish_name=dish.name,
+            dish_veg_type=dish.veg_type,
+            dish_jain_friendly=dish.jain_friendly,
+            dish_allergens=dish.allergens,
+            restaurant_is_open=restaurant.is_open,
+            dish_is_available=dish.is_available,
+        )
 
     # Atomic conditional update prevents concurrent requests from reusing the same confirmation_id
     claim_res = await db.execute(

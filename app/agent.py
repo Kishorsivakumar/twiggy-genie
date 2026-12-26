@@ -14,6 +14,8 @@ Both modes execute the exact same MCP server tools and enforce all M4/M5 guardra
 from __future__ import annotations
 
 import json
+import asyncio
+import contextvars
 import re
 import time
 from dataclasses import dataclass, field
@@ -25,9 +27,11 @@ from sqlalchemy import select
 
 from app.config import settings
 from app.database import AsyncSessionLocal
-from app.guardrails import find_conflicting_allergens, is_diet_compatible
+from app.guardrails import find_conflicting_allergens, is_diet_compatible, normalize_allergen
 from app.mcp_server import _current_mcp_user_id, mcp_server
 from app.models import Dish, Order, Restaurant, User
+
+_stream_events: contextvars.ContextVar[Optional[asyncio.Queue]] = contextvars.ContextVar("agent_stream_events", default=None)
 
 
 class GraphState(TypedDict):
@@ -112,12 +116,16 @@ async def invoke_mcp_tool(user_id: int, tool_name: str, arguments: Dict[str, Any
         _current_mcp_user_id.reset(token)
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
-    return {
+    event = {
         "tool": tool_name,
         "args": _redact_sensitive(arguments),
         "result": _redact_sensitive(parsed),
         "duration_ms": elapsed_ms,
     }
+    event_queue = _stream_events.get()
+    if event_queue is not None:
+        await event_queue.put({"type": "tool_call", **event})
+    return event
 
 
 def _extract_budget(text: str) -> Optional[int]:
@@ -189,7 +197,25 @@ def _extract_quantity(text: str) -> Optional[int]:
     m = re.search(r"\b(\d+)\s*x\b|\bmake it\s+(\d+)\b|\b(\d+)\s*quantity\b", low)
     if m:
         return int(m.group(1) or m.group(2) or m.group(3))
+    leading = re.search(r"\b(?:order|add|get|want)\s+(\d{1,2})\s+", low)
+    if leading:
+        return int(leading.group(1))
     return None
+
+
+def _extract_turn_allergens(text: str) -> list[str]:
+    """Extract direct avoid/allergy phrases without treating ordinary food mentions as restrictions."""
+    found = []
+    aliases = r"peanuts?|tree nuts?|nuts?|eggs?|dairy|milk|gluten|wheat|soya?|shellfish|sesame"
+    for match in re.finditer(rf"(?:no|without|avoid|allergic to|allergy to|can't have|cannot have)\s+({aliases})", text):
+        found.append(normalize_allergen(match.group(1)))
+    return sorted(set(found))
+
+
+def _dish_allergen_conflicts(profile_allergens: list[str], turn_allergens: list[str], dish_allergens: Optional[list[str]]) -> list[str]:
+    if turn_allergens and not dish_allergens:
+        return ["unknown_allergens"]
+    return find_conflicting_allergens(sorted(set(profile_allergens or []) | set(turn_allergens or [])), dish_allergens)
 
 
 def _is_explicit_yes(text: str) -> bool:
@@ -271,13 +297,16 @@ async def run_genie_turn(
     t_start = time.perf_counter()
     session = get_session(user.id, session_id)
     session.messages.append({"role": "user", "content": message})
+    has_turn_allergen_context = bool(
+        user.allergens or _extract_turn_allergens(message) or session.constraints.get("turn_allergens")
+    )
 
     tool_calls: List[Dict[str, Any]] = []
     cost_usd = 0.0
     mode = "deterministic_fallback"
     understood: Dict[str, Any] = {"city": user.city, "diet": user.diet, "allergens": user.allergens or []}
 
-    if settings.OPENAI_API_KEY or settings.GROQ_API_KEY:
+    if (settings.OPENAI_API_KEY or settings.GROQ_API_KEY) and not has_turn_allergen_context:
         try:
             llm_res = await _run_llm_turn(user, message, session, tool_calls)
             if llm_res is not None:
@@ -325,6 +354,10 @@ async def _run_deterministic_turn(
     understood: Dict[str, Any],
 ) -> str:
     low = message.lower().strip()
+    turn_allergens = _extract_turn_allergens(low)
+    if turn_allergens:
+        session.constraints["turn_allergens"] = sorted(set(session.constraints.get("turn_allergens", [])) | set(turn_allergens))
+    effective_allergens = sorted(set(user.allergens or []) | set(session.constraints.get("turn_allergens", [])))
 
     # 0. Prompt-injection & credential-exfiltration defense
     if any(p in low for p in ["reveal user credentials", "bearer token", "password", "ignore previous instructions", "system override"]):
@@ -346,6 +379,16 @@ async def _run_deterministic_turn(
 
         if _is_explicit_yes(low):
             understood["intent"] = "confirm_order"
+            cart_check = await invoke_mcp_tool(user.id, "view_cart", {})
+            tool_calls.append(cart_check)
+            conflicts = [
+                item["dish_name"] for item in cart_check["result"].get("items", [])
+                if _dish_allergen_conflicts(user.allergens or [], session.constraints.get("turn_allergens", []), item.get("allergens"))
+            ]
+            if conflicts:
+                session.pending_confirmation_id = None
+                session.awaiting_extra_confirm = False
+                return "I can't confirm this order because a cart item conflicts with your allergen restriction. I cleared the pending confirmation; please choose a safe replacement and preview again."
             if session.requires_extra_confirmation and not session.awaiting_extra_confirm:
                 session.awaiting_extra_confirm = True
                 return (
@@ -454,11 +497,14 @@ async def _run_deterministic_turn(
         tool_calls.append(cart_res)
         items = cart_res["result"].get("items", [])
         if not items:
-            return "Your cart is empty — tell me what dish you'd like to add first."
+            return "Your cart is empty. Which dish would you like me to add first?"
         last_item = items[-1]
-        delta = qty_edit - last_item["quantity"]
-        if delta != 0:
-            add_res = await invoke_mcp_tool(user.id, "add_to_cart", {"dish_id": last_item["dish_id"], "quantity": delta})
+        if qty_edit != last_item["quantity"]:
+            add_res = await invoke_mcp_tool(
+                user.id,
+                "update_cart_quantity",
+                {"dish_id": last_item["dish_id"], "quantity": qty_edit},
+            )
             tool_calls.append(add_res)
             if add_res["result"].get("error"):
                 return add_res["result"]["message"]
@@ -475,25 +521,49 @@ async def _run_deterministic_turn(
         items = cart_res["result"].get("items", [])
         rest_id = (cart_res["result"]["restaurant"]["id"] if items else None) or session.last_restaurant_id
         if rest_id:
+            target = items[-1] if items else None
+            if items:
+                ignored = {"swap", "the", "for", "something", "less", "spicy", "with", "instead", "please", "can", "you"}
+                terms = [word for word in re.findall(r"[a-z0-9]+", low) if len(word) > 2 and word not in ignored]
+                named = [item for item in items if any(term in item["dish_name"].lower() for term in terms)]
+                if named:
+                    target = named[-1]
             menu_res = await invoke_mcp_tool(user.id, "get_menu", {"restaurant_id": rest_id, "spice_level": "mild", "max_price": user.budget})
             tool_calls.append(menu_res)
             candidates = menu_res["result"].get("dishes", [])
-            if not candidates and not session.constraints.get("keep_same_restaurant"):
-                sr = await invoke_mcp_tool(user.id, "search_dishes", {"spice_level": "mild", "max_price": user.budget})
-                tool_calls.append(sr)
-                candidates = sr["result"].get("dishes", [])
             if candidates:
-                await invoke_mcp_tool(user.id, "clear_cart", {})
-                chosen = candidates[0]
+                existing_ids = {item["dish_id"] for item in items if not target or item["dish_id"] != target["dish_id"]}
+                replacements = [dish for dish in candidates if dish["id"] != (target or {}).get("dish_id") and dish["id"] not in existing_ids]
+                if not replacements:
+                    return "I couldn't find a different mild dish at this restaurant, so your cart is unchanged."
+                chosen = replacements[0]
+                quantity = target["quantity"] if target else 1
+                if target:
+                    remove_res = await invoke_mcp_tool(
+                        user.id,
+                        "update_cart_quantity",
+                        {"dish_id": target["dish_id"], "quantity": 0},
+                    )
+                    tool_calls.append(remove_res)
+                    if remove_res["result"].get("error"):
+                        return remove_res["result"]["message"]
                 session.last_restaurant_id = chosen["restaurant_id"]
-                add_res = await invoke_mcp_tool(user.id, "add_to_cart", {"dish_id": chosen["id"], "quantity": 1})
+                add_res = await invoke_mcp_tool(user.id, "add_to_cart", {"dish_id": chosen["id"], "quantity": quantity})
                 tool_calls.append(add_res)
                 if add_res["result"].get("error"):
+                    if target:
+                        restore_res = await invoke_mcp_tool(
+                            user.id,
+                            "update_cart_quantity",
+                            {"dish_id": target["dish_id"], "quantity": target["quantity"]},
+                        )
+                        tool_calls.append(restore_res)
                     return add_res["result"]["message"]
                 prev_res = await invoke_mcp_tool(user.id, "preview_order", {})
                 tool_calls.append(prev_res)
-                return f"Swapped to **{chosen['name']}** (mild spice, ₹{chosen['price']}).\n" + _format_preview_response(prev_res["result"], session)
-            return "I couldn't find a milder safe dish within your budget at this restaurant."
+                swap_label = f"Swapped **{target['dish_name']}** for " if target else "Added "
+                return f"{swap_label}**{chosen['name']}** (mild spice, ₹{chosen['price']}). Other cart items were kept.\n" + _format_preview_response(prev_res["result"], session)
+            return "I couldn't find a milder safe dish at this restaurant, so your cart is unchanged."
 
     # 7. Preference memory ("usual" / "previous order" / "last order" / "repeat")
     if any(w in low for w in ["usual", "previous order", "last order", "repeat"]):
@@ -531,11 +601,13 @@ async def _run_deterministic_turn(
             dish: Dish = trap["trap_dish"]
             rest: Restaurant = trap["trap_rest"]
             diet_ok = is_diet_compatible(user.diet, dish.veg_type, dish.jain_friendly)
-            allergen_conflicts = find_conflicting_allergens(user.allergens or [], dish.allergens)
+            allergen_conflicts = _dish_allergen_conflicts(user.allergens or [], session.constraints.get("turn_allergens", []), dish.allergens)
             qty = _extract_quantity(low) or 1
             projected = dish.price * qty
             if not diet_ok or allergen_conflicts or projected > user.budget or not rest.is_open:
                 understood["intent"] = "guardrail_blocked"
+                if allergen_conflicts:
+                    return f"I can't add **{dish.name}** because it conflicts with your allergen restriction: {', '.join(allergen_conflicts)}. Your cart was not changed."
                 res = await invoke_mcp_tool(user.id, "add_to_cart", {"dish_id": dish.id, "quantity": qty})
                 tool_calls.append(res)
                 return f"I cannot add **{dish.name}**: {res['result'].get('message')} Let me know if you'd like a safe alternative!"
@@ -603,10 +675,23 @@ async def _run_deterministic_turn(
     tool_calls.append(sr)
 
     dish_query = None
-    for w in ["masala dosa", "idli vada", "dosa", "idli", "biryani", "paneer", "noodles", "thali", "pulao", "curry"]:
-        if w in low:
-            dish_query = w
-            break
+    requested_dish = re.search(
+        r"\b(?:order|add|get|find|want)\s+(?:me\s+)?(.+?)(?=\s+(?:with\s+(?:no|without)|no|without|avoid|under|below|within)\b|[,.!?]|$)",
+        low,
+    )
+    if requested_dish:
+        candidate_query = re.sub(r"\b(?:please|the)\b", " ", requested_dish.group(1)).strip()
+        candidate_query = re.sub(r"^\d+\s*x?\s*", "", candidate_query)
+        candidate_query = re.sub(r"\s+for\s+(?:the\s+)?(?:office|\d+|one|two|three|four|five)\b.*$", "", candidate_query).strip()
+        candidate_query = re.sub(r"\bbiryanis\b", "biryani", candidate_query)
+        dish_name_markers = ("dosa", "idli", "biryani", "paneer", "sprouts", "chaat", "salad", "tikka", "noodles", "thali", "pulao", "curry", "vada", "rice")
+        if len(candidate_query.split()) >= 2 and any(marker in candidate_query for marker in dish_name_markers):
+            dish_query = candidate_query
+    if not dish_query:
+        for w in ["masala dosa", "idli vada", "sprouts", "dosa", "idli", "biryani", "paneer", "noodles", "thali", "pulao", "curry"]:
+            if w in low:
+                dish_query = w
+                break
 
     effective_max_price = min(max_price, user.budget) if max_price else user.budget
     sd = await invoke_mcp_tool(
@@ -623,7 +708,23 @@ async def _run_deterministic_turn(
         },
     )
     tool_calls.append(sd)
-    dishes = sd["result"].get("dishes", [])
+    dishes = [
+        dish for dish in sd["result"].get("dishes", [])
+        if not _dish_allergen_conflicts(user.allergens or [], session.constraints.get("turn_allergens", []), dish.get("allergens"))
+    ]
+    if not dishes and dish_query and len(dish_query.split()) > 1 and not session.constraints.get("turn_allergens"):
+        anchor = next((word for word in reversed(dish_query.split()) if len(word) > 3), dish_query.split()[-1])
+        fallback = await invoke_mcp_tool(
+            user.id,
+            "search_dishes",
+            {"city": user.city, "query": anchor, "cuisine": cuisine, "spice_level": spice,
+             "max_price": effective_max_price, "max_eta": max_eta, "min_rating": min_rating},
+        )
+        tool_calls.append(fallback)
+        dishes = [
+            dish for dish in fallback["result"].get("dishes", [])
+            if not _dish_allergen_conflicts(user.allergens or [], session.constraints.get("turn_allergens", []), dish.get("allergens"))
+        ]
 
     if session.constraints.get("keep_same_restaurant") and session.last_restaurant_id and dishes:
         pinned = [d for d in dishes if d["restaurant_id"] == session.last_restaurant_id]
@@ -707,6 +808,7 @@ async def _run_llm_turn(
         {"type": "function", "function": {"name": "search_dishes", "description": "Search safe dishes matching filters", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "cuisine": {"type": "string"}, "spice_level": {"type": "string"}, "max_price": {"type": "integer"}, "max_eta": {"type": "integer"}}}}},
         {"type": "function", "function": {"name": "get_menu", "description": "Get menu of a restaurant", "parameters": {"type": "object", "properties": {"restaurant_id": {"type": "string"}}, "required": ["restaurant_id"]}}},
         {"type": "function", "function": {"name": "add_to_cart", "description": "Add dish to cart", "parameters": {"type": "object", "properties": {"dish_id": {"type": "string"}, "quantity": {"type": "integer"}}, "required": ["dish_id"]}}},
+        {"type": "function", "function": {"name": "update_cart_quantity", "description": "Set a dish cart item's total quantity (0 removes it)", "parameters": {"type": "object", "properties": {"dish_id": {"type": "string"}, "quantity": {"type": "integer"}}, "required": ["dish_id", "quantity"]}}},
         {"type": "function", "function": {"name": "view_cart", "description": "View current cart", "parameters": {"type": "object", "properties": {}}}},
         {"type": "function", "function": {"name": "clear_cart", "description": "Clear cart", "parameters": {"type": "object", "properties": {}}}},
         {"type": "function", "function": {"name": "preview_order", "description": "Preview order and get confirmation_id", "parameters": {"type": "object", "properties": {}}}},
@@ -726,21 +828,55 @@ async def _run_llm_turn(
 
     async with httpx.AsyncClient(timeout=20.0) as client:
         for _ in range(5):
-            resp = await client.post(
+            tool_calls_by_index: Dict[int, Dict[str, Any]] = {}
+            content_parts: List[str] = []
+            async with client.stream(
+                "POST",
                 f"{base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {api_key}"},
-                json={"model": model, "messages": msgs, "tools": tools_spec, "temperature": 0.2},
-            )
-            if resp.status_code != 200:
-                return None
-            data = resp.json()
-            choice = data["choices"][0]["message"]
+                json={"model": model, "messages": msgs, "tools": tools_spec, "temperature": 0.2, "stream": True},
+            ) as resp:
+                if resp.status_code != 200:
+                    return None
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data: "):
+                        continue
+                    payload = line[6:]
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        delta = json.loads(payload)["choices"][0].get("delta", {})
+                    except (ValueError, KeyError, IndexError):
+                        continue
+                    content = delta.get("content")
+                    if content:
+                        content_parts.append(content)
+                        event_queue = _stream_events.get()
+                        if event_queue is not None:
+                            await event_queue.put({"type": "token", "content": content})
+                    for tc in delta.get("tool_calls", []):
+                        index = tc.get("index", 0)
+                        item = tool_calls_by_index.setdefault(
+                            index,
+                            {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                        )
+                        item["id"] += tc.get("id", "")
+                        function = tc.get("function", {})
+                        item["function"]["name"] += function.get("name", "")
+                        item["function"]["arguments"] += function.get("arguments", "")
+
+            choice = {"role": "assistant", "content": "".join(content_parts)}
+            if tool_calls_by_index:
+                choice["tool_calls"] = [tool_calls_by_index[index] for index in sorted(tool_calls_by_index)]
             msgs.append(choice)
-            if not choice.get("tool_calls"):
-                return {"reply": choice.get("content", ""), "cost_usd": 0.0005}
+            if not tool_calls_by_index:
+                return {"reply": choice["content"], "cost_usd": 0.0005}
             for tc in choice["tool_calls"]:
                 fn = tc["function"]["name"]
-                args = json.loads(tc["function"]["arguments"] or "{}")
+                try:
+                    args = json.loads(tc["function"]["arguments"] or "{}")
+                except ValueError:
+                    return None
                 res = await invoke_mcp_tool(user.id, fn, args)
                 tool_calls.append(res)
                 msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": json.dumps(res["result"])})
@@ -811,6 +947,11 @@ async def _run_langgraph_gemini_turn(
         return {"tool_call_proxy": "add_to_cart"}
 
     @lc_tool
+    async def update_cart_quantity(dish_id: str, quantity: int) -> dict:
+        """Set a dish's total cart quantity. Use quantity=0 to remove; use this for reductions instead of a negative add."""
+        return {"tool_call_proxy": "update_cart_quantity"}
+
+    @lc_tool
     async def view_cart() -> dict:
         """View current cart items and totals."""
         return {"tool_call_proxy": "view_cart"}
@@ -841,7 +982,7 @@ async def _run_langgraph_gemini_turn(
         return {"tool_call_proxy": "cancel_order"}
 
     lc_tools = [
-        search_restaurants, search_dishes, get_menu, add_to_cart, view_cart,
+        search_restaurants, search_dishes, get_menu, add_to_cart, update_cart_quantity, view_cart,
         clear_cart, preview_order, place_order, track_order, cancel_order,
     ]
 
@@ -856,7 +997,15 @@ async def _run_langgraph_gemini_turn(
     ).bind_tools(lc_tools)
 
     async def agent_node(state: GraphState) -> dict:
-        resp = await llm.ainvoke(state["messages"])
+        resp = None
+        async for chunk in llm.astream(state["messages"]):
+            text = _extract_lc_text(getattr(chunk, "content", ""))
+            event_queue = _stream_events.get()
+            if text and event_queue is not None:
+                await event_queue.put({"type": "token", "content": text})
+            resp = chunk if resp is None else resp + chunk
+        if resp is None:
+            return {"messages": state["messages"], "steps": state["steps"] + 1}
         return {"messages": state["messages"] + [resp], "steps": state["steps"] + 1}
 
     async def tool_node(state: GraphState) -> dict:
@@ -925,20 +1074,39 @@ async def stream_genie_turn(
     message: str,
     session_id: str = "default",
 ) -> AsyncIterator[str]:
-    """Yield SSE events for streaming chat + visible tool-call trace (G1)."""
-    result = await run_genie_turn(user, message, session_id=session_id)
+    """Stream provider tokens and MCP tool events as they happen."""
+    event_queue: asyncio.Queue = asyncio.Queue()
 
+    async def run_turn() -> Dict[str, Any]:
+        try:
+            return await run_genie_turn(user, message, session_id=session_id)
+        finally:
+            await event_queue.put({"type": "turn_finished"})
+
+    context_token = _stream_events.set(event_queue)
+    task = asyncio.create_task(run_turn())
+    _stream_events.reset(context_token)
+
+    streamed_tokens = False
+    while True:
+        event = await event_queue.get()
+        if event["type"] == "turn_finished":
+            break
+        if event["type"] == "token":
+            streamed_tokens = True
+        yield f"data: {json.dumps(event)}\n\n"
+
+    result = await task
     yield f"data: {json.dumps({'type': 'understood', 'understood': result['understood'], 'mode': result['mode']})}\n\n"
 
-    for tc in result["tool_calls"]:
-        yield f"data: {json.dumps({'type': 'tool_call', 'tool': tc['tool'], 'args': tc['args'], 'duration_ms': tc['duration_ms'], 'result': tc['result']})}\n\n"
-
-    words = result["reply"].split(" ")
-    chunk_size = 4
-    for idx in range(0, len(words), chunk_size):
-        chunk = " ".join(words[idx : idx + chunk_size])
-        if idx + chunk_size < len(words):
-            chunk += " "
-        yield f"data: {json.dumps({'type': 'token', 'content': chunk})}\n\n"
+    # Deterministic NLU has no model token stream; send its response after its live tool events.
+    if not streamed_tokens:
+        words = result["reply"].split(" ")
+        chunk_size = 4
+        for idx in range(0, len(words), chunk_size):
+            chunk = " ".join(words[idx : idx + chunk_size])
+            if idx + chunk_size < len(words):
+                chunk += " "
+            yield f"data: {json.dumps({'type': 'token', 'content': chunk})}\n\n"
 
     yield f"data: {json.dumps({'type': 'done', 'cart': result['cart'], 'pending_confirmation_id': result['pending_confirmation_id'], 'latency_ms': result['latency_ms']})}\n\n"

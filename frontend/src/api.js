@@ -18,6 +18,8 @@ export const FALLBACK_FOOD_SVG =
 export function cuisineImg(cuisine) {
   return CUISINE_IMAGES[cuisine] || CUISINE_IMAGES["North Indian"];
 }
+const RESTAURANT_PHOTOS = { "South Indian": ["photo-1589301760014-d929f3979dbc", "photo-1606491956689-2ea866880c84"], "North Indian": ["photo-1603894584373-5ac82b2ae398", "photo-1603894584373-5ac82b2ae398"], "Biryani": ["photo-1589302168068-964664d93dc0", "photo-1603894584373-5ac82b2ae398"], "Chinese": ["photo-1563245372-f21724e3856d", "photo-1555126634-323283e090fa"], "Street Food": ["photo-1606491956689-2ea866880c84", "photo-1563245372-f21724e3856d"], "Healthy": ["photo-1540189549336-e6e99c3679fe", "photo-1546069901-ba9599a7e63c"], "Seafood": ["photo-1519708227418-c8fd9a32b7a2", "photo-1467003909585-2f8a72700288"], "Desserts": ["photo-1565958011703-44f9829ba187", "photo-1488477181946-6428a0291777"] };
+export function restaurantImg(cuisine, id) { const choices = RESTAURANT_PHOTOS[cuisine] || RESTAURANT_PHOTOS["North Indian"]; const seed = [...String(id)].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 0); const index = (seed ^ (seed >>> 4) ^ (seed >>> 8)) >>> 0; return `https://images.unsplash.com/${choices[index % choices.length]}?auto=format&fit=crop&w=800&q=80`; }
 
 export async function apiFetch(path, token, opts = {}) {
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
@@ -100,7 +102,7 @@ export function humanizeToolCall(tc) {
   if (tc.tool === "add_to_cart") return r.error ? `Guardrail blocked item (${r.code})` : `Added item to cart (Total ₹${r.total_amount}).`;
   if (tc.tool === "preview_order") return r.error ? `Preview blocked (${r.code})` : `Prepared order preview (₹${r.total_amount}).`;
   if (tc.tool === "place_order") return r.error ? `Order rejected (${r.code})` : `Placed order #${r.order_id}!`;
-  if (tc.tool === "track_order") return `Checked order #${r.order_id || ""} status: ${r.status || "N/A"}.`;
+  if (tc.tool === "track_order") return `Executed ${tc.tool}: Checked order #${r.order_id || "?"} status: ${r.status || "N/A"}.`;
   if (tc.tool === "cancel_order") return `Cancelled order #${r.order_id || ""}.`;
   return `Executed ${tc.tool} (${tc.duration_ms}ms)`;
 }

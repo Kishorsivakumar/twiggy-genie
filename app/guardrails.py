@@ -82,7 +82,7 @@ def find_conflicting_allergens(
     u_set = {normalize_allergen(a) for a in (user_allergens or []) if a and a.strip()}
     if not u_set:
         return []
-    # Conservative: if dish allergen metadata is missing (None), block for allergic users
+    # Conservative: missing metadata is unverified, not proof a dish is allergen-free.
     if dish_allergens is None:
         return ["unknown_allergens"]
     d_set = {normalize_allergen(a) for a in dish_allergens if a and a.strip()}

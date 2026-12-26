@@ -7,11 +7,12 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 from jose import jwt
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from app import commerce
 from app.config import settings
-from app.database import AsyncSessionLocal
+from app.database import AsyncSessionLocal, _run_safe_migrations
 from app.guardrails import GuardrailViolation, sanitize_untrusted_text, validate_dish_for_user
 from app.main import app
 from app.models import Dish, Order, OrderConfirmation, Restaurant, User
@@ -80,6 +81,59 @@ def test_auth_signup_login_profile_and_token_expiration(client: TestClient):
     # Profile update validation
     upd = client.put("/api/auth/profile", json={"diet": "invalid_diet"}, headers={"Authorization": f"Bearer {tok}"})
     assert upd.status_code == 422
+
+
+def test_delivery_coordinates_drive_eta_and_city_center_is_fallback():
+    restaurant = Restaurant(id="R-ETA", name="ETA Test", city="Bengaluru", cuisine="Test", lat=12.9, lng=77.6)
+    user = User(city="Bengaluru", latitude=12.5, longitude=77.2)
+    expected_pin_distance = commerce.haversine_km(restaurant.lat, restaurant.lng, user.latitude, user.longitude)
+    assert commerce.compute_distance_km(restaurant, user) == expected_pin_distance
+
+    user.latitude = None
+    user.longitude = None
+    city_lat, city_lng = commerce.CITY_CENTERS["Bengaluru"]
+    expected_city_distance = commerce.haversine_km(restaurant.lat, restaurant.lng, city_lat, city_lng)
+    assert commerce.compute_distance_km(restaurant, user) == expected_city_distance
+
+
+def test_profile_delivery_coordinates_must_be_paired_and_address_change_clears_pin(client: TestClient):
+    token = _get_eval_token(client, city="Bengaluru", latitude=12.5, longitude=77.2)
+    headers = {"Authorization": f"Bearer {token}"}
+    profile = client.get("/api/auth/me", headers=headers).json()["user"]
+    assert profile["latitude"] == 12.5
+    assert profile["longitude"] == 77.2
+
+    partial = client.put("/api/auth/profile", json={"latitude": 12.6}, headers=headers)
+    assert partial.status_code == 422
+
+    changed = client.put(
+        "/api/auth/profile",
+        json={"city": "Mumbai", "address": "New delivery address"},
+        headers=headers,
+    )
+    assert changed.status_code == 200
+    assert changed.json()["user"]["latitude"] is None
+    assert changed.json()["user"]["longitude"] is None
+
+
+def test_existing_user_table_migration_adds_delivery_coordinates():
+    async def migrate_legacy_schema():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as conn:
+            await conn.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)"))
+            await conn.execute(text("CREATE TABLE restaurants (id TEXT PRIMARY KEY)"))
+            await conn.execute(text("CREATE TABLE order_confirmations (user_id INTEGER, used BOOLEAN)"))
+            await conn.execute(text("CREATE TABLE cart_items (user_id INTEGER, dish_id TEXT)"))
+            await conn.execute(text("CREATE TABLE orders (user_id INTEGER, status TEXT)"))
+            await _run_safe_migrations(conn)
+            result = await conn.execute(text("PRAGMA table_info(users)"))
+            columns = {row[1] for row in result.fetchall()}
+        await engine.dispose()
+        return columns
+
+    columns = asyncio.run(migrate_legacy_schema())
+    assert "latitude" in columns
+    assert "longitude" in columns
 
 
 def test_cross_user_isolation(client: TestClient):
@@ -186,6 +240,7 @@ def test_allergen_blocking_and_conservative_missing_metadata(client: TestClient)
     assert exc_info.value.code == "ALLERGEN_VIOLATION"
 
 
+
 def test_closed_restaurant_and_budget_enforcement(client: TestClient):
     async def _find_closed_dish():
         async with AsyncSessionLocal() as db:
@@ -236,6 +291,32 @@ def test_cart_modification_invalidates_confirmation_and_expiration(client: TestC
     r_exp = client.post("/api/orders/place", json={"confirmation_id": conf2}, headers=h)
     assert r_exp.status_code == 410
     assert r_exp.json()["detail"]["code"] == "CONFIRMATION_EXPIRED"
+
+
+def test_negative_cart_quantity_is_rejected_without_removing_item(client: TestClient):
+    headers = {"Authorization": f"Bearer {_get_eval_token(client, diet='nonveg', budget=5000)}"}
+    assert client.post("/api/cart/add", json={"dish_id": "D0001", "quantity": 2}, headers=headers).status_code == 200
+
+    negative_add = client.post("/api/cart/add", json={"dish_id": "D0001", "quantity": -1}, headers=headers)
+    negative_set = client.put("/api/cart/item", json={"dish_id": "D0001", "quantity": -1}, headers=headers)
+    cart = client.get("/api/cart", headers=headers).json()
+
+    assert negative_add.status_code == 422
+    assert negative_set.status_code == 422
+    assert cart["items"][0]["quantity"] == 2
+
+
+def test_profile_allergen_change_invalidates_pending_confirmation(client: TestClient):
+    headers = {"Authorization": f"Bearer {_get_eval_token(client, diet='nonveg', budget=5000)}"}
+    assert client.post("/api/cart/add", json={"dish_id": "D0001", "quantity": 1}, headers=headers).status_code == 200
+    confirmation_id = client.post("/api/orders/preview", headers=headers).json()["confirmation_id"]
+
+    changed = client.put("/api/auth/profile", json={"allergens": ["peanuts"]}, headers=headers)
+    placed = client.post("/api/orders/place", json={"confirmation_id": confirmation_id}, headers=headers)
+
+    assert changed.status_code == 200
+    assert placed.status_code == 409
+    assert placed.json()["detail"]["code"] == "CONFIRMATION_INVALIDATED"
 
 
 def test_concurrent_order_placement_prevents_double_use(client: TestClient):

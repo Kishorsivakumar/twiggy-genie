@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import json
+import asyncio
+from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
+
+from app import agent
 
 
 def _eval_token(client: TestClient, **profile) -> str:
@@ -113,6 +117,114 @@ def test_agent_multi_turn_edits_hinglish_and_preference_memory(client: TestClien
     assert "placed" in r_tr["reply"].lower()
     r_can = _chat(client, tok, "Cancel my order", session_id="mt2")
     assert "cancelled" in r_can["reply"].lower()
+
+
+def test_agent_lower_quantity_sets_absolute_quantity(client: TestClient):
+    tok = _eval_token(client, diet="veg", city="Bengaluru", budget=2000)
+    headers = {"Authorization": f"Bearer {tok}"}
+    assert client.post("/api/cart/add", json={"dish_id": "D0011", "quantity": 2}, headers=headers).status_code == 200
+
+    result = _chat(client, tok, "Make it 1 quantity", session_id="lower-quantity")
+
+    assert len(result["cart"]["items"]) == 1
+    assert result["cart"]["items"][0]["quantity"] == 1
+    assert any(call["tool"] == "update_cart_quantity" for call in result["tool_calls"])
+
+
+def test_agent_swap_preserves_other_cart_items(client: TestClient):
+    tok = _eval_token(client, diet="veg", city="Bengaluru", budget=2000)
+    headers = {"Authorization": f"Bearer {tok}"}
+    assert client.post("/api/cart/add", json={"dish_id": "D0004", "quantity": 1}, headers=headers).status_code == 200
+    assert client.post("/api/cart/add", json={"dish_id": "D0011", "quantity": 1}, headers=headers).status_code == 200
+
+    result = _chat(client, tok, "Swap the Masala Dosa for something less spicy", session_id="preserve-swap")
+
+    items = result["cart"]["items"]
+    assert len(items) == 2
+    assert any(item["dish_id"] == "D0004" for item in items)
+    assert not any(item["dish_id"] == "D0011" for item in items)
+    assert "other cart items were kept" in result["reply"].lower()
+
+
+@pytest.mark.asyncio
+async def test_stream_emits_tool_event_before_turn_finishes(monkeypatch):
+    finished = False
+
+    async def slow_turn(user, message, session_id="default"):
+        nonlocal finished
+        queue = agent._stream_events.get()
+        await queue.put({"type": "tool_call", "tool": "search_dishes", "args": {}, "result": {}, "duration_ms": 5})
+        await asyncio.sleep(0.05)
+        finished = True
+        return {
+            "reply": "Done.", "understood": {"intent": "search"}, "mode": "test",
+            "tool_calls": [], "cart": {"items": []}, "pending_confirmation_id": None, "latency_ms": 55,
+        }
+
+    monkeypatch.setattr(agent, "run_genie_turn", slow_turn)
+    stream = agent.stream_genie_turn(SimpleNamespace(id=1), "Find food")
+
+    first = await anext(stream)
+    assert '"type": "tool_call"' in first
+    assert not finished
+
+    rest = [event async for event in stream]
+    assert any('"type": "token"' in event for event in rest)
+    assert any('"type": "done"' in event for event in rest)
+
+
+def test_current_message_allergen_blocks_explicit_dish_without_changing_cart(client: TestClient, monkeypatch):
+    from sqlalchemy import select
+    from app.database import AsyncSessionLocal
+    from app.models import Dish, Restaurant
+
+    async def find_peanut_dish():
+        async with AsyncSessionLocal() as db:
+            rows = (
+                await db.execute(
+                    select(Dish).join(Restaurant).where(
+                        Restaurant.city == "Bengaluru", Restaurant.is_open.is_(True), Dish.allergens.is_not(None)
+                    )
+                )
+            ).scalars().all()
+            return next(dish.id for dish in rows if "peanut" in (dish.allergens or []))
+
+    dish_id = asyncio.run(find_peanut_dish())
+    llm_called = False
+
+    async def unexpected_llm(*args, **kwargs):
+        nonlocal llm_called
+        llm_called = True
+        raise AssertionError("turn-level allergen restrictions must use the guarded agent path")
+
+    monkeypatch.setattr(agent.settings, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(agent, "_run_llm_turn", unexpected_llm)
+    tok = _eval_token(client, diet="nonveg", city="Bengaluru", budget=5000)
+    result = _chat(client, tok, f"Order {dish_id} with no peanuts", session_id="turn-allergen")
+
+    assert "allergen restriction" in result["reply"].lower()
+    assert result["cart"]["items"] == []
+    assert not llm_called
+
+
+def test_sprouts_chaat_request_does_not_fall_back_to_unrelated_dish(client: TestClient):
+    tok = _eval_token(client, diet="veg", city="Chennai", budget=5000)
+    result = _chat(client, tok, "Order Sprouts Chaat with no peanuts", session_id="sprouts-no-peanuts")
+
+    assert result["pending_confirmation_id"] is None
+    assert result["cart"]["items"] == []
+    assert "couldn't find" in result["reply"].lower()
+
+
+def test_specific_dish_request_preserves_full_name_with_allergen_constraint(client: TestClient, monkeypatch):
+    tok = _eval_token(client, diet="veg", allergens=["peanut"], city="Chennai", budget=5000)
+    monkeypatch.setattr(agent.settings, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(agent, "_run_llm_turn", lambda *args, **kwargs: pytest.fail("saved allergy should use guarded deterministic matching"))
+    result = _chat(client, tok, "Order Paneer Tikka Salad", session_id="specific-safe-dish")
+
+    assert result["pending_confirmation_id"] is not None
+    assert result["cart"]["items"]
+    assert "Paneer Tikka Salad" in result["cart"]["items"][0]["dish_name"]
 
 
 def test_agent_high_value_and_streaming_trace_no_secret_leak(client: TestClient):

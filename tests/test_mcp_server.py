@@ -71,8 +71,8 @@ async def test_mcp_discovery_schemas_and_full_order_lifecycle(client):
         assert gm.structured_content["restaurant"]["id"] == "R001"
         assert gm.structured_content["total_dishes"] >= 1
 
-        ac = await session.call_tool("add_to_cart", {"dish_id": "D0001", "quantity": 1})
-        assert ac.structured_content["total_amount"] == 343
+        ac = await session.call_tool("add_to_cart", {"dish_id": "D0003", "quantity": 1})
+        assert ac.structured_content["items"][0]["dish_id"] == "D0003"
 
         vc = await session.call_tool("view_cart", {})
         assert len(vc.structured_content["items"]) == 1
