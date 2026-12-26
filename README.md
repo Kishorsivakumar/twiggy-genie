@@ -51,7 +51,7 @@ Users can save the latitude/longitude for their delivery drop-off pin in signup 
 
 ### Step 1: Clone the Repository
 ```bash
-git clone https://github.com/abhiram274/twiggy-genie.git
+git clone https://github.com/Kishorsivakumar/twiggy-genie.git
 cd twiggy-genie
 ```
 
